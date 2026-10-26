@@ -23,6 +23,7 @@ KEYS = (
     "db/first_screen/type",
     "db/menu/smart_hub/ontvsetting/auto_start",
     "memory/appfw/current_fullscreen_appid",
+    "db/sdk/develop/ip",
 )
 TABLES = {
     "packages": (
@@ -606,6 +607,7 @@ class Transport:
             files={},
             settings={},
         )
+        state["developer_host"] = state["settings"].get("db/sdk/develop/ip")
         state["agent_registration"] = parse_capture(blocks["agent_registration"])
         state["package_files"] = {
             pkg: blocks["optional_" + pkg] == "present" for pkg in optional

@@ -15,6 +15,20 @@ def fixture_plan():
 
 
 class NativeRescueTests(unittest.TestCase):
+    def test_firmware_override_must_match_the_single_enrolled_baseline(self):
+        from tvsetup.config import profile
+        baseline=profile('qn90a')['firmware']
+        value=rescue.plan('qn90a', '00000000-0000-4000-8000-000000000001',
+                          '/opt/couchroot-native-recovery/'+'a'*32+'/code',
+                          'b'*64, '127.0.0.1', '192.0.2.30', tag='c'*32,
+                          firmware=baseline)
+        self.assertEqual(value['firmware'],baseline)
+        self.assertIn('firmware_file_sha256',value)
+        with self.assertRaisesRegex(Refused,'firmware differs'):
+            rescue.plan('qn90a', '00000000-0000-4000-8000-000000000001',
+                        '/opt/couchroot-native-recovery/'+'a'*32+'/code',
+                        'b'*64, '127.0.0.1', '192.0.2.30', firmware='other')
+
     def test_invalid_bindings_cannot_generate_commands(self):
         good = fixture_plan()
         for field, value in [('model', '../qn90a'), ('boot_id', 'boot; touch marker'),
@@ -58,6 +72,31 @@ class NativeRescueTests(unittest.TestCase):
             result = rescue.submit(p, 'retire', folder, lambda *_:dict(exit_code=0, timed_out=False, stdout='NATIVE_RESCUE_RETIRED_UNFIRED\n'))
             self.assertEqual(result['state'], 'completed')
             self.assertEqual(json.loads((folder/'arm.json').read_text())['state'], 'unknown')
+
+    def test_short_delays_are_explicit_and_digest_is_stable(self):
+        value = fixture_plan()
+        self.assertEqual(value['delay_seconds'], 300)
+        self.assertIn('--on-active=300s', rescue.commands(value)['arm'])
+        short = rescue.plan('qn90a', value['boot_id'], value['code_directory'],
+                            value['binary_sha256'], value['expected'], value['target'],
+                            tag=value['tag'], delay_seconds=10)
+        self.assertIn('--on-active=10s', rescue.commands(short)['arm'])
+        self.assertEqual(rescue.plan_sha256(short), rescue.plan_sha256(dict(short)))
+        for delay in (4, 301, True, '10'):
+            with self.subTest(delay=delay), self.assertRaises(Refused):
+                rescue.plan('qn90a', value['boot_id'], value['code_directory'],
+                            value['binary_sha256'], value['expected'], value['target'],
+                            delay_seconds=delay)
+
+    def test_arm_admits_both_endpoints_but_fire_keeps_expected_binding(self):
+        value = fixture_plan()
+        arm = rescue.commands(value)['arm']
+        self.assertIn(
+            'test "$current" = \'db/sdk/develop/ip, value = 127.0.0.1 (String)\''
+            ' || test "$current" = \'db/sdk/develop/ip, value = 192.0.2.30 (String)\'',
+            arm,
+        )
+        self.assertIn(' set 127.0.0.1 192.0.2.30 0\n', arm)
 
     def test_failed_or_incomplete_result_is_not_success(self):
         for result in (dict(exit_code=1, timed_out=False, stdout='NATIVE_RESCUE_ARMED\n'),

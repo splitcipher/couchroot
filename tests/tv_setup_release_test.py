@@ -114,6 +114,15 @@ class CLITests(unittest.TestCase):
         self.assertNotIn('cleanup',json.loads(out)['states'])
         self.assertNotIn('telemetry',json.loads(out)['states'])
 
+    def test_full_setup_requires_loopback(self):
+        with patch('tvsetup.cli.Transport') as transport:
+            transport.return_value.snapshot.return_value={**accepted('qn90a'),'developer_host':'192.0.2.75'}
+            code,out,err=self.invoke('plan','--device','qn90a','--components','hub','--json')
+            self.assertEqual(code,2)
+            self.assertIn('repair-sdk-host',json.loads(out)['issues'][0])
+            code,out,err=self.invoke('apply','--device','qn90a','--components','hub','--yes','--non-interactive','--json')
+            self.assertEqual(code,1)
+            self.assertIn('repair-sdk-host',out)
         completed = {
             'schema':2,'device':'qn90a','target_binding':binding(load_site(self.site),'qn90a'),
             'phase':'complete','actions':[],
@@ -134,6 +143,17 @@ class CLITests(unittest.TestCase):
         self.assertIn('cleanup',json.loads(out)['states'])
         self.assertIn('telemetry',json.loads(out)['states'])
 
+    def test_pending_sdk_host_repair_has_the_correct_resume_remedy(self):
+        journal = self.root/'state/sdk-host-repairs/stuck/journal.json'
+        atomic_json(journal, {'scope':'sdk-host-repair','device':'qn90a','phase':'armed'})
+        code,out,err=self.invoke('plan','--device','qn90a','--components','hub','--json')
+        self.assertEqual(code,2,err)
+        issue = next(x for x in json.loads(out)['issues'] if 'stuck' in x)
+        self.assertIn('repair-sdk-host --resume stuck',issue)
+        self.assertNotIn('apply --resume stuck',issue)
+        code,out,err=self.invoke('apply','--device','qn90a','--components','hub','--yes','--non-interactive')
+        self.assertEqual(code,1)
+        self.assertIn('repair-sdk-host --resume stuck',out+err)
 
     def test_noninteractive_mutation_requires_yes_before_transport(self):
         code,out,err=self.invoke('apply','--device','qn90a','--json')

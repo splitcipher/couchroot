@@ -18,6 +18,7 @@ const AUDIT_ROUTES = Object.freeze({
   '/v1/observer/probe': 'observer.probe',
   '/v1/native/upgrade': 'native.upgrade',
   '/v1/native/upgrade/recover': 'native.upgrade-recover',
+  '/v1/native/sdk-host': 'native.sdk-host',
   '/v1/native/hub': 'native.hub',
   '/v1/native/rehearse': 'native.rehearse',
   '/v1/native/resume-managed': 'native.resume-managed',
@@ -383,6 +384,7 @@ function createApi(options) {
         const nativeRoutes = {
           '/v1/native/upgrade': 'upgrade',
           '/v1/native/upgrade/recover': 'recoverUpgrade',
+          '/v1/native/sdk-host': 'sdkHost',
           '/v1/native/hub': 'hub',
           '/v1/native/rehearse': 'rehearse',
           '/v1/native/resume-managed': 'resume',

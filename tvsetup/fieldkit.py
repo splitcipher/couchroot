@@ -2,7 +2,7 @@
 
 Background: one-off scripts under ``.local-research/<run>/`` used to each carry
 their own copy of a ``common.py`` / ``live_common.py`` helper. Those copies all
-began with ``sys.path.insert(0, '/Users/james/Repos/couchroot-*')`` pointing at
+began with ``sys.path.insert(0, '/path/to/couchroot-*')`` pointing at
 whichever sibling checkout happened to be current, followed by the same block of
 ``tvsetup`` / ``agent`` imports and the same ``call`` / ``execute`` / ``status``
 wrappers. That is the single biggest source of the ``ModuleNotFoundError`` and
@@ -70,8 +70,14 @@ class Run:
     def call(self, method: str, route: str, body=None, *, timeout=None, **kw):
         """Journalled request to the device agent, preserving intent/result evidence."""
         base = self._journal("request", dict(method=method, route=route, body=body))
-        result = request(self.cfg, method, route, body,
-                         timeout=self.timeout if timeout is None else timeout, **kw)
+        result = request(
+            self.cfg,
+            method,
+            route,
+            body,
+            timeout=self.timeout if timeout is None else timeout,
+            **kw,
+        )
         atomic_json(Path(str(base) + "-result.json"), result)
         return result
 
@@ -89,19 +95,27 @@ class Run:
         Fails closed: a non-zero exit or a timeout raises, so callers inspect the
         journalled evidence rather than replaying.
         """
-        command = "printf %s " + base64.b64encode(script.encode()).decode() + " | base64 -d | /bin/sh"
-        assert len(command) <= EXEC_COMMAND_LIMIT, "exec command exceeds transport limit"
+        command = (
+            "printf %s "
+            + base64.b64encode(script.encode()).decode()
+            + " | base64 -d | /bin/sh"
+        )
+        assert len(command) <= EXEC_COMMAND_LIMIT, (
+            "exec command exceeds transport limit"
+        )
         body = {"id": str(uuid.uuid4()), "command": command, "timeout_ms": timeout_ms}
         r = self.call("POST", "/v1/exec", body)
-        assert r["exit_code"] == 0 and not r["timed_out"], \
+        assert r["exit_code"] == 0 and not r["timed_out"], (
             "Command incomplete; inspect journalled evidence without replay"
+        )
         return r["stdout"]
 
     def intent(self, name: str, data: dict) -> Path:
         """Record a one-shot intent; refuse a second submission of the same name."""
         p = self.root / f"{name}-intent.json"
-        assert name not in self._seen and not p.exists(), \
+        assert name not in self._seen and not p.exists(), (
             "Already submitted; inspect without replay"
+        )
         atomic_json(p, data)
         self._seen.add(name)
         return p
@@ -109,6 +123,7 @@ class Run:
     def transport(self, label: str, client_path: Path):
         """An AgentTransport rooted under this run (imported lazily to keep imports light)."""
         from .agent_transport import AgentTransport
+
         profile = configured_profile(self.device, load_site())
         return AgentTransport(profile, self.root / label, client_path)
 

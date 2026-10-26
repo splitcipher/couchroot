@@ -10,6 +10,7 @@ const id = (v) =>
   /^[-a-zA-Z0-9]+$/.test(v);
 const digest = (v) =>
   typeof v === 'string' && v.length === 64 && /^[a-f0-9]+$/.test(v);
+const { validateRequest: validateSdkRescue } = require('./native-rescue');
 const { validateRequest: validateHub } = require('./hub-deployment');
 function createNativeTasks({ agent, journal }) {
   let running = false,
@@ -128,6 +129,23 @@ function createNativeTasks({ agent, journal }) {
         () => agent.recoverNativeUpgrade(),
         null,
         value.id,
+        null,
+        null,
+        hooks
+      );
+    },
+    sdkHost: (value, hooks) => {
+      try {
+        validateSdkRescue(value, agent.status().device);
+      } catch (_) {
+        check(false);
+      }
+      check(id(value.id) && typeof agent.nativeSdkHost === 'function');
+      return launch(
+        'native.sdk-host-' + value.action,
+        value,
+        () => agent.nativeSdkHost(value),
+        null,
         null,
         null,
         hooks

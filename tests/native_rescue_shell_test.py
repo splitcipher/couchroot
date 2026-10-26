@@ -64,6 +64,7 @@ class NativeRescueShellTests(unittest.TestCase):
                        'systemd-run() { '+call+' run "$@"; }\n'
                        'uname() { echo armv7l; }\n'
                        'grep() { if [ "${@: -1}" = /etc/prd_info.ini ]; then [ "${BAD_FIRMWARE:-0}" = 0 ]; else /usr/bin/grep "$@"; fi; }\n'
+                       'sha256sum() { if [ "$1" = /etc/prd_info.ini ]; then echo "'+self.plan['firmware_file_sha256']+'  /etc/prd_info.ini"; else /usr/bin/sha256sum "$@"; fi; }\n'
                        'vconftool() { echo "db/sdk/develop/ip, value = ${SDK_HOST:-127.0.0.1} (String)"; }\n')
 
     def shell(self, action, **env):

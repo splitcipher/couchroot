@@ -160,6 +160,19 @@ test('native upgrade API journals before dispatch and rejects replay after lost 
  assert.throws(()=>f.tasks.upgrade(request));assert.equal(calls,1);assert.equal(f.journal.rows[0].state,'submitted');
 }));
 
+test('SDK host finalization is digest-bound and journaled without a shell operation',()=>fixture(async f=>{
+ const plan={schema:1,model:'qn90a',firmware:'T-NKM2AKUC-2310.0',architecture:'armv7l',boot_id:'00000000-0000-4000-8000-000000000001',code_directory:'/opt/couchroot-native-recovery/'+'a'.repeat(32)+'/code',binary_sha256:'b'.repeat(64),expected:'127.0.0.1',target:'192.0.2.30',tag:'c'.repeat(32),delay_seconds:120};
+ const {json}=require('../agent/service/native-rescue'),{hash}=require('../agent/service/policy');
+ const request={id:'sdk-host-request-0001',action:'retire',plan,plan_sha256:hash(json(plan)),worker_sha256:'d'.repeat(64)};
+ f.agent.status=()=>({device:'qn90a',connected:true,worker_ready:true,selected_implementation:'native-prototype',admission_held:false});
+ let calls=0;f.agent.nativeSdkHost=async value=>{calls++;assert.equal(value,request);assert.equal(f.journal.rows.at(-1).state,'submitted');return {action:'retire',tag:plan.tag};};
+ for(const bad of [{...request,command:'id'},{...request,plan_sha256:'0'.repeat(64)},{...request,action:'exec'}])assert.throws(()=>f.tasks.sdkHost(bad));
+ assert.equal(f.journal.rows.length,0);
+ assert.equal(f.tasks.sdkHost(request).state,'submitted');await tick();await tick();
+ assert.equal(calls,1);assert.equal(f.tasks.status().state,'completed');assert.equal(f.tasks.status().kind,'native.sdk-host-retire');
+ assert.throws(()=>f.tasks.sdkHost(request),/already submitted/);
+}));
+
 test('structured Hub operations are closed, journaled and never replayed',()=>fixture(async f=>{
  const request={id:'hub-native-request-01',action:'snapshot',model:'qn90a',firmware:'T-NKM2AKUC-2310.0',architecture:'armv7l',boot_id:'00000000-0000-4000-8000-000000000001'};
  f.agent.status=()=>({device:'qn90a',connected:true,worker_ready:true,selected_implementation:'native-prototype',admission_held:false});

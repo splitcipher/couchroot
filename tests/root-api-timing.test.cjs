@@ -99,6 +99,16 @@ test('broad public command paths are opt-in and never reach the worker by defaul
  assert.deepEqual(f.calls,[]);assert.deepEqual(f.journal.rows,[]);
 },false));
 
+test('structured SDK rescue finalization remains available with public shell disabled',()=>fixture(async f=>{
+ const plan={schema:1,model:'qn90a',firmware:'T-NKM2AKUC-2310.0',architecture:'armv7l',boot_id:'00000000-0000-4000-8000-000000000001',code_directory:'/opt/couchroot-native-recovery/'+'a'.repeat(32)+'/code',binary_sha256:'b'.repeat(64),expected:'127.0.0.1',target:'192.0.2.30',tag:'c'.repeat(32),delay_seconds:120};
+ const {json}=require('../agent/service/native-rescue');
+ const body={id:'sdk-host-public-off-01',action:'retire',plan,plan_sha256:hash(json(plan)),worker_sha256:'d'.repeat(64)};
+ const result=await f.request('/v1/native/sdk-host',null,{body});assert.equal(result.status,202);
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(f.journal.rows.at(-1).state,'completed');
+ assert.ok(!f.calls.includes('worker'),'the generic worker operation path is not used');
+},false));
+
 test('structured Hub inspection remains available with public shell disabled',()=>fixture(async f=>{
  const body={id:'hub-public-off-0001',action:'snapshot',model:'qn90a',firmware:'T-NKM2AKUC-2310.0',architecture:'armv7l',boot_id:'00000000-0000-4000-8000-000000000001'};
  const result=await f.request('/v1/native/hub',null,{body});assert.equal(result.status,202);

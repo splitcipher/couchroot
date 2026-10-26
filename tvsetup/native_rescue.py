@@ -31,14 +31,13 @@ def plan(
     *,
     tag=None,
     firmware=None,
+    delay_seconds=300,
 ):
     if model not in accepted_devices():
         raise Refused("Unsupported native rescue model")
     safety = profile(model)
     if firmware is not None and firmware != safety["firmware"]:
-        from .qn90a_firmware_trial import safety_profile
-
-        safety = safety_profile(model, firmware)
+        raise Refused("Native rescue firmware differs from the enrolled baseline")
     tag = uuid.uuid4().hex if tag is None else tag
     if not isinstance(tag, str) or not re.fullmatch("[a-f0-9]{32}", tag):
         raise Refused("Invalid native rescue identity")
@@ -67,6 +66,8 @@ def plan(
             raise Refused("Native rescue requires canonical nonzero IPv4") from None
     if expected == target:
         raise Refused("Rescue must change the expected host")
+    if type(delay_seconds) is not int or not 5 <= delay_seconds <= 300:
+        raise Refused("Native rescue delay must be 5..300 seconds")
     result = dict(
         schema=1,
         model=model,
@@ -78,7 +79,7 @@ def plan(
         expected=expected,
         target=target,
         tag=tag,
-        delay_seconds=300,
+        delay_seconds=delay_seconds,
     )
     if "firmware_file_sha256" in safety:
         result["firmware_file_sha256"] = safety["firmware_file_sha256"]
@@ -101,6 +102,7 @@ def validate(value):
             ),
             tag=value["tag"],
             firmware=value["firmware"],
+            delay_seconds=value["delay_seconds"],
         )
         if value != bound:
             raise Refused("Native rescue plan drift")
@@ -169,15 +171,23 @@ def commands(value):
             + suffix
             + ')" = LoadState=not-found\n'
         )
+    # A rollback is armed before the forward transition. At arm time either
+    # endpoint is therefore valid; the helper still requires ``expected`` when
+    # the timer fires, so an unrelated host is never overwritten.
     arm += (
-        "vconftool get db/sdk/develop/ip | grep -Fx "
+        "current=$(vconftool get db/sdk/develop/ip)\n"
+        'test "$current" = '
         + Q("db/sdk/develop/ip, value = " + p["expected"] + " (String)")
-        + " >/dev/null\n"
+        + ' || test "$current" = '
+        + Q("db/sdk/develop/ip, value = " + p["target"] + " (String)")
+        + "\n"
         "systemd-run --unit="
         + unit
         + " --description="
         + description
-        + " --on-active=300s --timer-property=AccuracySec=1s "
+        + " --on-active="
+        + str(p["delay_seconds"])
+        + "s --timer-property=AccuracySec=1s "
         "-p Type=oneshot -p RemainAfterExit=yes -p User=0 -p Group=0 -p SmackProcessLabel=System "
         "-p PrivateMounts=yes -p BindReadOnlyPaths="
         + Q(code)
@@ -229,6 +239,12 @@ def commands(value):
         "echo NATIVE_RESCUE_RETIRED_UNFIRED\n"
     )
     return dict(arm=arm, retire=retire)
+
+
+def plan_sha256(value):
+    """Compact canonical JSON shared with the native finalization endpoint."""
+    validate(value)
+    return sha(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
 
 
 def submit(value, action, directory, execute):

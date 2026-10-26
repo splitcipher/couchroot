@@ -130,6 +130,26 @@ def parser():
             )
         if name == "rollback":
             c.add_argument("--run", required=True, help="Private run ID to roll back")
+    for name in ("repair-sdk-host", "external-sdk-host"):
+        repair = sub.add_parser(name)
+        repair.add_argument("--site", type=Path)
+        repair.add_argument("--device", choices=accepted_devices(), required=True)
+        repair.add_argument(
+            "--agent",
+            type=Path,
+            required=True,
+            help="Authenticated native-agent enrollment client.json",
+        )
+        repair.add_argument("--resume", metavar="RUN_ID")
+        if name == "external-sdk-host":
+            repair.add_argument(
+                "--test-rollback",
+                action="store_true",
+                help="Deliberately leave rollback armed, then verify its real on-device execution",
+            )
+        repair.add_argument("--yes", action="store_true")
+        repair.add_argument("--non-interactive", action="store_true")
+        repair.add_argument("--json", action="store_true")
     return p
 
 
@@ -204,6 +224,14 @@ def accept(args):
         raise Refused("Noninteractive changes require --yes")
     if input("Apply this summary? [y/N] ").strip().lower() not in ("y", "yes"):
         raise Refused("Cancelled before changes")
+
+
+def reconcile_instruction(identifier, doc):
+    if doc.get("scope") == "sdk-host-repair":
+        return "repair-sdk-host --resume " + identifier
+    if doc.get("scope") == "sdk-host-external":
+        return "external-sdk-host --resume " + identifier
+    return "apply --resume " + identifier + " or rollback --run " + identifier
 
 
 def verification(profile_value, state, components=None):
@@ -423,6 +451,12 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
     os.umask(0o077)
     args = parser().parse_args(argv)
     try:
+        if args.command in ("repair-sdk-host", "external-sdk-host"):
+            if ui_only or launcher_only:
+                raise Refused("SDK-host repair is a full-setup maintenance scope")
+            from .sdk_host_repair import cli_main
+
+            return cli_main(args)
         if ui_only and launcher_only:
             raise Refused("Conflicting setup scopes")
         if getattr(args, "agent", None) is not None and not ui_only:
@@ -579,12 +613,18 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                     else "Completed run " + identity + "."
                 )
                 return 0
-            unfinished = pending(STATE, args.device)
+            from .sdk_host_repair import pending_repairs
+
+            unfinished = pending(STATE, args.device) + pending_repairs(
+                STATE, args.device
+            )
             if args.command == "apply" and unfinished:
                 raise Refused(
                     "Unfinished run "
                     + unfinished[0][0]
-                    + ": use apply --resume or rollback --run before a new apply"
+                    + ": use "
+                    + reconcile_instruction(*unfinished[0])
+                    + " before a new apply"
                 )
             if launcher_only:
                 choices = resolve(
@@ -642,6 +682,10 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
             proposal = plan(
                 p, choices, state, read_json(STATE / (args.device + "-ledger.json"))
             )
+            if not ui_only and state.get("developer_host") != "127.0.0.1":
+                proposal.issues.append(
+                    "Developer Mode host must be loopback; run repair-sdk-host before setup"
+                )
             if "telemetry" in selected(choices):
                 try:
                     nas.check_pairing(proposal, p, state)
@@ -675,17 +719,14 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 ui_scope(choices, proposal.actions)
             if launcher_only:
                 launcher_scope(choices, proposal.actions)
-            unfinished = pending(STATE, args.device)
+            unfinished = pending(STATE, args.device) + pending_repairs(
+                STATE, args.device
+            )
             for run, doc in unfinished:
                 proposal.issues.append(
-                    "Unfinished run "
-                    + run
-                    + ": use apply --resume "
-                    + run
-                    + " or rollback --run "
-                    + run
+                    "Unfinished run " + run + ": use " + reconcile_instruction(run, doc)
                 )
-                for row in doc["actions"]:
+                for row in doc.get("actions", []):
                     if row["phase"] in (
                         "applying",
                         "uncertain",

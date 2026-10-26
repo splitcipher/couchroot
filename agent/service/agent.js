@@ -20,6 +20,7 @@ const {
   runUpgrade,
 } = require('./native-upgrade');
 const { recoveryPlan, recoverUpgrade } = require('./native-upgrade-recovery');
+const nativeRescue = require('./native-rescue');
 const hubDeployment = require('./hub-deployment');
 const { inventoryRestart } = require('./restart-inventory');
 const { startupCandidate, startSelectedNative } = require('./native-startup');
@@ -875,6 +876,35 @@ function createAgent(config, options = {}) {
     start();
     return { phase: 'recovering', status_url: '/v1/status' };
   }
+  async function nativeSdkHost(request) {
+    firmware(config);
+    nativeRescue.validateRequest(request, config.device);
+    const current = status();
+    const requestBoot =
+      request.action === 'survey' ? request.boot_id : request.plan.boot_id;
+    if (
+      inFlight.size ||
+      !current.connected ||
+      !current.worker_ready ||
+      current.admission_held ||
+      current.selected_implementation !== 'native-prototype' ||
+      current.boot_id !== requestBoot ||
+      !identity ||
+      identity.uid !== 0
+    )
+      throw Object.assign(Error('Ready native loopback worker required'), {
+        outcome: 'rejected',
+      });
+    const pid = identity.pid;
+    return submit((owner) =>
+      nativeRescue.run({
+        request,
+        execute: (command, timeout) => owner.execute(command, timeout),
+        workerPid: pid,
+        bootId: current.boot_id,
+      })
+    );
+  }
   async function nativeHub(request) {
     firmware(config);
     hubDeployment.validateRequest(request, config.device);
@@ -913,6 +943,7 @@ function createAgent(config, options = {}) {
     upgradeReview,
     upgradeNative,
     recoverNativeUpgrade,
+    nativeSdkHost,
     nativeHub,
     operation: (value, data) => submit((owner) => owner.operation(value, data)),
     execute: (command, timeout) =>

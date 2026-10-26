@@ -28,7 +28,7 @@ def profile(device):
 def accepted(device):
     p=profile(device)
     state=dict(device=device,boot='a-boot',uptime=100,files={},packages=[],apps=[],dependencies=[],catalog=[],package_files={},
-               settings={'db/appfw/home_appid':HUB,'db/menu/smart_hub/ontvsetting/auto_start':1},
+               settings={'db/appfw/home_appid':HUB,'db/menu/smart_hub/ontvsetting/auto_start':1,'db/sdk/develop/ip':'127.0.0.1'},
                preferences={'schema':1,'enabled':True,'endpoint':'https://192.0.2.20:20490/v1/devices/'+device},
                home_operation=[['http://tizen.org/appcontrol/operation/main','NULL','NULL',HUB]],telemetry_status='',boot_status='')
     def pkg(id):state['packages'].append([id,*MANAGED[id],'0.4.1','true','false','false','false'])
@@ -53,6 +53,7 @@ def accepted(device):
     state['files'].update({'/opt/usr/apps/MiniTelemetry/bin/'+n:h for n,h in p['service_artifacts'].items()})
     root='/opt/usr/home/owner/apps_rw/MiniTelemetry/data'
     state['files'].update({root+'/config.json':sha(b'private'),root+'/enabled':EMPTY})
+    state['developer_host'] = state['settings']['db/sdk/develop/ip']
     return copy.deepcopy(state)
 
 
