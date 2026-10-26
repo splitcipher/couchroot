@@ -49,7 +49,9 @@ do not ask again for the same approved action. If live changes are not yet
 authorized, prepare the exact proposal and recovery path before asking. Writing
 a script or changing source does not authorize running it against a TV.
 
-Retain the original checkout and run ID for recovery. UI deployment uses the same
+Retain the run ID, journal and signed recovery packages for recovery. The journal's
+source revision is provenance, not a requirement to find the original checkout.
+UI deployment uses the same
 locks and pending-run checks as full setup. Resume or roll back incomplete runs
 before starting another update; never blindly repeat an uncertain install.
 `--retry-unchanged` requires inspecting the log and confirming installer inactivity.

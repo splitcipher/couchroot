@@ -113,6 +113,7 @@ class CLITests(unittest.TestCase):
         self.assertTrue(resolved.call_args.kwargs['first_run'])
         self.assertNotIn('cleanup',json.loads(out)['states'])
         self.assertNotIn('telemetry',json.loads(out)['states'])
+
         completed = {
             'schema':2,'device':'qn90a','target_binding':binding(load_site(self.site),'qn90a'),
             'phase':'complete','actions':[],
@@ -132,6 +133,7 @@ class CLITests(unittest.TestCase):
         self.assertFalse(resolved.call_args.kwargs['first_run'])
         self.assertIn('cleanup',json.loads(out)['states'])
         self.assertIn('telemetry',json.loads(out)['states'])
+
 
     def test_noninteractive_mutation_requires_yes_before_transport(self):
         code,out,err=self.invoke('apply','--device','qn90a','--json')
@@ -187,12 +189,15 @@ class CLITests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
-    def test_source_change_refuses_reconciliation_before_any_device_call(self):
+    def test_source_change_does_not_dead_end_reconciliation(self):
         with tempfile.TemporaryDirectory() as folder:
-            d=FakeDriver();e=Engine(d,Path(folder),'qn90a',{})
+            d=FakeDriver();d.fail='after';e=Engine(d,Path(folder),'qn90a',{})
             e.prepare(Plan('qn90a',actions=[Action('1','home','file',None,'after',{'path':'/test'})]),d.snapshot())
-            with patch('tvsetup.engine.source_revision',return_value='changed'),patch.object(d,'snapshot',side_effect=AssertionError('contacted TV')):
-                with self.assertRaisesRegex(Refused,'Source changed'):e.reconcile()
+            with self.assertRaises(Refused):e.apply()
+            with patch('tvsetup.engine.source_revision',return_value='changed'):
+                e.reconcile();e.apply();e.rollback()
+            self.assertEqual(d.executions,1)
+            self.assertIsNone(d.state['files']['/test'])
     def test_both_models_lost_reply_reconcile_and_rollback_preserve_external_change(self):
         for device in ('qn90a','s90d'):
             with self.subTest(device=device),tempfile.TemporaryDirectory() as folder:

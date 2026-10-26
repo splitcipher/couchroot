@@ -22,7 +22,6 @@ from .planner import (
     KNOWN_HELPERS,
     SPLASH_NATIVE,
     SPLASH_RESOURCE,
-    source_revision,
 )
 from .registry import reviewed_identity
 from .site import binding, configured_profile, load_site
@@ -290,13 +289,12 @@ def load_checkpoint(folder, target):
         or doc.get("device") != "s90d"
         or doc.get("run") != folder.name
         or doc.get("target_binding") != target
-        or doc.get("source_revision") != source_revision()
         or not doc.get("checkpoint_ready")
         or len(doc.get("actions", [])) != 1
         or doc.get("phase")
         not in ("partial", "rolling-back", "rollback-partial", "rolled-back")
     ):
-        raise Refused("Incomplete, changed-source or mismatched recovery checkpoint")
+        raise Refused("Incomplete or mismatched recovery checkpoint")
     row = doc["actions"][0]
     if row.get("phase") not in ("uncertain", "rolling-back", "rolled-back"):
         raise Refused("Unexpected checkpoint action phase")
