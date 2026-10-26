@@ -176,7 +176,7 @@ when running `tests/native-retained-state.test.cjs` to include this contract che
 
 ## CI coverage
 
-The `arm64-parity` job uses `ubuntu-24.04-arm`, Node 22 and a digest-pinned test
+The `arm64-parity` job uses `ubuntu-24.04-arm`, Node 24 and a digest-pinned test
 image. `run-ci.sh` builds the host worker, acceptance controller, I/O delay fixture
 and observer, then enables `COUCHROOT_PARITY_CONTAINER`, `MANAGED_PARITY`,
 `PROCESS_OBSERVER`, fault controls and mount-based storage tests. The disposable container disables

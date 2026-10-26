@@ -42,7 +42,7 @@ apps and contain no live device or account data.*
 
 ## Try it locally
 
-You need **Node.js 22+ and npm**. No TV, signing certificate or root access is
+You need **Node.js 24+ and npm**. No TV, signing certificate or root access is
 required.
 
 ```sh

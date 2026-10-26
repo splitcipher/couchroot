@@ -35,10 +35,10 @@ def checks(component):
                     check=True,
                     timeout=20,
                 ).stdout.strip()
-                supported = int(version.lstrip("v").split(".")[0]) >= 20
+                supported = int(version.lstrip("v").split(".")[0]) >= 24
             except (OSError, ValueError, subprocess.SubprocessError):
                 supported = False
-            result.append(dict(name="Node.js 20+", available=supported))
+            result.append(dict(name="Node.js 24+", available=supported))
     if component in ("offline", "setup"):
         try:
             installed = importlib.metadata.version("lxml") == "6.1.3"
@@ -46,6 +46,9 @@ def checks(component):
             installed = False
         result.append(dict(name="lxml 6.1.3", available=installed))
         result += [tool_check(name) for name in ("git", "openssl", "ssh", "scp")]
+    if component == "offline":
+        # Discovery includes JS contract and generated SQLite shell fixtures.
+        result += [tool_check("node"), tool_check("sqlite3")]
     if component in ("managed", "setup"):
         expected = json.loads((REPO / "global.json").read_text())["sdk"]["version"]
         available = False

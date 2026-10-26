@@ -12,8 +12,10 @@ meaningful failures. Run the offline checks in docs/project/release-readiness.md
 contact or modify someone else's TV or NAS, and do not treat mocked device state
 as hardware validation. Live mutations require the device owner's authorization.
 
-CI runs web/setup checks on Node 22/24 and Python 3.12/3.14 on Linux, alongside
-retained managed adapters, native worker, ARM launcher builds and QN90A saver checks.
+CI runs independent Node 24 browser checks and a Python 3.12/3.14 setup matrix on
+Linux, with shared static checks and retained managed adapters, native worker,
+ARM launcher builds and QN90A saver checks. Splitting the matrices avoids
+repeating Chromium and reproducibility work for every Python version.
 A focused macOS 14/Python 3.12 job covers setup, installer and UI deployment.
 ARM64 parity runs the real native workers and process observer in an
 isolated container. Actions and pulled images are pinned. Dependabot proposes weekly Actions,

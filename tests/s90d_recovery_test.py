@@ -9,7 +9,6 @@ import io
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,32 +20,13 @@ from tvsetup.engine import Engine, pending
 
 
 class ShellTV:
-    def __init__(self, root):
+    def __init__(self, root, utility):
         self.root = root
         self.commands = []
         self.lose_reply = False
         self.fail_reload = False
         self.fail_backup = False
         self.bin = root/'bin'; self.bin.mkdir()
-        utility = self.bin/'utility'
-        utility.write_text('#!'+sys.executable+'\n'+'''import hashlib, os, pathlib, shutil, sys
-name = pathlib.Path(sys.argv[0]).name
-args = sys.argv[1:]
-if name == 'cp':
-    shutil.copy2(args[-2], args[-1])
-elif name == 'sha256sum':
-    print(hashlib.sha256(pathlib.Path(args[0]).read_bytes()).hexdigest()+'  '+args[0])
-elif name == 'stat':
-    p = pathlib.Path(args[-1]); s = p.stat()
-    print('0:0:'+format(s.st_mode & 0o7777, 'o')+':'+str(s.st_nlink))
-elif name == 'chsmack':
-    print(args[0]+' access="User"')
-elif name == 'systemctl':
-    assert args == ['daemon-reload']
-    with open(os.environ['RELOAD_LOG'], 'a') as f: f.write('reload\\n')
-    sys.exit(int(os.environ.get('FAIL_RELOAD', '0')))
-''')
-        utility.chmod(0o755)
         for name in ('cp','sha256sum','stat','chsmack','systemctl'):
             (self.bin/name).symlink_to(utility)
 
@@ -73,10 +53,20 @@ elif name == 'systemctl':
 
 
 class RecoveryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.utility_temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.utility_temp.cleanup)
+        cls.utility = Path(cls.utility_temp.name)/'recovery-utility'
+        subprocess.run([
+            'cc','-std=c99','-O2','-Wall','-Wextra','-Werror',
+            str(Path(__file__).with_name('recovery_utility.c')),'-o',str(cls.utility),
+        ], check=True)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
-        self.tv = ShellTV(self.root)
+        self.tv = ShellTV(self.root, self.utility)
         # Transport-compatible facade; ShellTV.root stores its local root path.
         self.transport = type('TransportFake', (), {'root': self.tv.root_call})()
         for path in recovery.PATHS:
@@ -97,6 +87,14 @@ class RecoveryTests(unittest.TestCase):
         self.driver.baseline, self.driver.action = self.state, plan.actions[0]
         recovery.arm(self.engine, self.state, plan)
         return plan.actions[0]
+
+    def test_native_fixture_sha256_matches_independent_digest(self):
+        value = self.root/'known-vector'
+        for content in (b'', b'abc', b'a'*55, b'a'*56, b'a'*64, b'a'*65, bytes(range(256))*20):
+            with self.subTest(length=len(content)):
+                value.write_bytes(content)
+                output = subprocess.check_output([self.tv.bin/'sha256sum', value], text=True)
+                self.assertEqual(output, sha(content)+'  '+str(value)+'\n')
 
     def test_checkpoint_and_helper_restore_preserve_all_other_bytes_and_markers(self):
         action = self.arm()
