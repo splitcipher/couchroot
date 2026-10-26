@@ -203,5 +203,18 @@ predates these changes and explicitly deferred its repair. Automatic Hub launch
 on QN90A is therefore not a pass and is outside the remaining repair scope.
 
 Both models have now demonstrated agent recovery from actual AC loss. Separate
-controlled-restart qualification remains unverified; QN90A standby/wake is the
-remaining physical observation. Neither is inferred from the power-loss passes.
+controlled-restart qualification remains unverified and is not inferred from the
+power-loss passes.
+
+QN90A passed all 11 authenticated post-standby checks: the agent and root worker
+were ready, SDK host remained on loopback, public shell remained disabled, and
+there was no pending setup/SDK/native work. The owner observed a black screen
+after wake; Home opened Hub and navigation worked. The owner explicitly deferred
+this startup/wake presentation issue too. Automatic visible Hub return is not
+counted as a pass.
+
+Final authenticated status checks passed on both TVs: agent 0.7.76, enabled,
+connected, worker ready, public shell disabled, native state settled, and no
+pending setup or SDK runs. The current qualification work is closed with QN90A
+startup/wake presentation deferred and controlled restart separately unverified.
+No startup behavior was changed during these physical checks.
