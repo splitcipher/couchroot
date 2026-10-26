@@ -2,7 +2,7 @@
 
 Minimal Hub has one UI source: `web/`. The browser workbench serves those files
 with simulated Tizen APIs. The unsigned TV package includes only the explicit
-model-aware manifest in `tvsetup/planner.py::hub_sources`; it contains no preview tooling.
+unified manifest in `tvsetup/planner.py::hub_sources`; it contains no preview tooling.
 
 ## Start
 
@@ -145,6 +145,11 @@ instead of during the first restored render. Browser tests check node reuse and
 late-data/focus behavior. This does not establish native standby or screensaver
 return latency; see [the performance record](../lab/devices/qn90a/performance.md).
 
+Home's OK hint follows the selected action, including Add apps on an empty Home
+and Edit for an unavailable shortcut. Selecting an unavailable app opens its
+shortcut actions with Remove focused instead of attempting a launch. The app is
+left alone, and the usual session-only Undo remove path remains available.
+
 The [2026-09-22 hardware record](../lab/research/hub-hardware-validation-20260922.md) tracks the
 UI deployment and native-key checks on both TVs, including remaining physical
 remote, playback and startup acceptance.
@@ -190,11 +195,13 @@ retries and explicit discovery recovery remain available.
 bounded navigation/paint timing when explicitly included in a diagnostic build;
 it is not a production asset. See the [QN90A measurements and limitations](../lab/devices/qn90a/web-startup.md).
 
-The model-aware package manifest is `tvsetup.planner.hub_sources`. `python3
-scripts/package.py --device s90d` (the default) or `--device qn90a` builds the
-same unsigned runtime inputs used by the setup builder; QN90A adds its idle
-script. The native WebView bundle uses the unconfigured variant to preserve its
-existing adapter behavior.
+The unified package manifest is `tvsetup.planner.hub_sources`. `python3
+scripts/package.py --device s90d` (the default) or `--device qn90a` builds
+byte-identical unsigned runtime inputs used by the setup builder. Exact runtime
+model identification gates QN90A's idle adapter and each TV's telemetry route;
+unknown models do not inherit another TV's behavior. Signing remains tied to
+each TV's enrolled profile. The native WebView bundle uses the unconfigured
+variant to preserve its existing adapter behavior.
 
 Standalone `scripts/sign.py` uses `SAMSUNG_TV_TOOLKIT` and the enrolled signing
 trust from `--site` / `TV_SETUP_SITE`. It verifies both package signatures before

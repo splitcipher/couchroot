@@ -9,7 +9,7 @@ reboot and service recovery trials; those results do not qualify the current
 native candidate's complete lifecycle. Both TVs ran native-selected 0.7.52 in
 bounded trials; clean boot, standby/power interruption and full endurance remain
 open. See the [current release scope](../../project/release-readiness.md) and
-[dated qualification snapshot](native-worker/MIGRATION.md#current-qualification-snapshot).
+[historical qualification notes](native-worker/MIGRATION.md#historical-qualification-and-implementation-notes).
 Signed-package success is not proof of on-boot entitlement, Node
 runtime support, SDK admission, SMACK access or full privileged API coverage.
 

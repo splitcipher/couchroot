@@ -11,7 +11,7 @@ and normal managed return passed on both TVs. QN90A passed service restart;
 S90D subsequently passed a corrected SDK maintenance restart that waits for the
 old WRT host to exit before launch. Its original failed trial remains recorded.
 No unattended restart, new reboot or endurance gate was completed. See the
-[current migration snapshot](native-worker/MIGRATION.md#current-qualification-snapshot)
+[historical migration notes](native-worker/MIGRATION.md#historical-qualification-and-implementation-notes)
 and [restart evidence](native-worker/s90d-service-restart-fix-results.json).
 Historical versioned observations below retain their original limits.
 
@@ -388,16 +388,19 @@ it and refuses to overwrite a local destination. In-place source changes fail
 final verification; replacing the pathname does not change an already-open file.
 
 Uploads are permitted in the worker's staging/runtime directories, the SDK staging
-root `/home/owner/share/tmp/sdk_tools/`, and `/opt/couchroot-agent/files/`.
+roots `/home/owner/share/tmp/sdk_tools/` and its canonical backing path
+`/opt/usr/home/owner/share/tmp/sdk_tools/`, and `/opt/couchroot-agent/files/`.
 Canonical paths are required; symlink components are refused. Downloads permit
 seekable disk files outside those write roots, but refuse `/proc`, `/sys`, `/dev`
-and symlinks. Parent directories must exist, except the fixed managed files root.
+and symlinks. Parent directories must exist, except the fixed managed files root
+and canonical SDK staging root.
 
 Uploads stage beside the destination with mode 0600. Publication is create-only
 by default (`expected_sha256: "absent"`), or replaces an existing destination only
 when its current digest matches the supplied digest. Replacement uses rename;
 create-only publication uses an exclusive hard link. Agent operations serialize
-these checks. **Independent writers must be quiesced**: this is not a filesystem-wide
+these checks, and the worker reserves a destination across the entire upload so a
+second transfer cannot target it until commit/close. **Independent writers must be quiesced**: this is not a filesystem-wide
 compare-and-swap guarantee. Replacement publishes mode 0600; metadata preservation
 and executable installation are separate operations.
 

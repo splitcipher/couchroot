@@ -15,7 +15,8 @@ S90D agent 0.7.54 passed native handoff and unattended reboot acceptance on
 The package deliberately requires an existing, settled native selection and its
 committed activation/state records. It refuses managed selections, missing
 selection and unfinished legacy migrations. Keep the previous signed package,
-checkout and immutable journals to finish those recoveries before upgrading.
+immutable journals and matching disabled enrollment to finish those recoveries
+before upgrading.
 It does not invent a new selection or migrate retained jobs during installation.
 
 Native startup retains its fenced launch, job recovery and readiness checks.
@@ -57,12 +58,62 @@ After device acceptance, query the enrolled agent with:
 python3 agent/client.py --config PRIVATE_RUN/client.json status
 ```
 
+## Audit trail
+
+The service appends secret-free administrative events to `data/audit.log` and
+rotates immutable, digest-named segments into `data/audit.log.archives/`. Each
+event carries a monotonic sequence number and a SHA-256 link to the preceding
+record. The live file retains at most 1,000 events and at most 32 archived
+segments are admitted; reaching that limit refuses new audited actions until
+verified segments are explicitly retired.
+
+Events record the enrolled caller's certificate digest, request ID, operation,
+argument digest, outcome, completion certainty and duration. Raw command text,
+file contents and certificate material are never written. `/v1/status` reports
+the audit sequence, head digest, retained counts and health. A failed intent
+append prevents dispatch. Once a worker outcome is confirmed, a terminal audit
+failure marks the trail unhealthy and blocks later audited requests without
+changing the confirmed result already returned to the caller. Responses emitted
+while terminal audit persistence is unavailable carry `X-Audit-Degraded: true`.
+
+The authenticated client can page through retained evidence:
+
+```sh
+python3 agent/client.py --config PRIVATE_RUN/client.json audit --after 0 --limit 100
+python3 agent/client.py --config PRIVATE_RUN/client.json request-status \
+  --request-id REQUEST_ID
+```
+
+`GET /v1/audit?after=SEQUENCE&limit=COUNT` reads archived and live events in
+sequence order. `GET /v1/requests/REQUEST_ID` returns the journal row, whether it
+is archived, and all still-retained audit events for that request. Audit-only
+actions such as retirement return a `null` journal row with their retained audit
+events, which makes a lost retirement reply diagnosable without retrying it.
+
+Retirement is a separate, explicit operation. Export and retain the complete
+segments off-device first, then use the current `sequence`, `head_sha256` and
+`retirable_through_sequence` from the `audit` object in `/v1/status`:
+
+```sh
+python3 agent/client.py --config PRIVATE_RUN/client.json audit-retire \
+  --expected-head AUDIT_HEAD --expected-sequence SEQUENCE \
+  --through-sequence RETIRABLE_SEQUENCE --request-id NEW_REQUEST_ID
+```
+
+The agent durably checkpoints the retired boundary, caller fingerprint and
+request ID before deleting its archive segments. A stale head or a boundary
+inside a segment is refused. Retired events remain available only in the
+operator's exported evidence; later request reconciliation reports the retained
+audit range through its status.
+
 ## Recovery
 
-Keep the original checkout, immutable journal, signed recovery packages and exact
-former Developer Mode Host PC IP available. Use the shared engine's pending-run
-checks and device lock; restore the journal's captured state rather than installing
-a newer tree over an unfinished run. See [setup recovery](../docs/guides/tv-setup.md).
+Keep the immutable journal, audit log segments, signed recovery
+packages and exact former Developer Mode Host PC IP available. Use the shared
+engine's pending-run checks and device lock; restore the journal's captured state
+rather than starting another update over an unfinished run. The source revision is
+retained as provenance but does not have to match the current checkout. See
+[setup recovery](../docs/guides/tv-setup.md).
 
 If the authenticated endpoint works, `client.py --config PRIVATE_RUN/client.json
 disable` stops reacquisition. It does not restore SDK admission or undo previous
@@ -74,6 +125,50 @@ settings. The [maintenance procedure](../docs/lab/autonomous-root/README.md#serv
 and the full [required device acceptance, in order](../docs/lab/autonomous-root/README.md#required-device-acceptance-in-order)
 require an independent rescue and, on S90D, confirmation that the original host
 has exited before relaunching.
+
+`bin/tv-setup external-sdk-host` and `bin/tv-setup repair-sdk-host` provide
+owner-approved transitions between loopback and this computer for SDB
+maintenance. Their `/v1/native/sdk-host` operation accepts only closed survey,
+arming, inspection and retirement requests. Transition plans are digest-bound,
+permit exactly one loopback direction, and name the exact enrolled recovery
+helper. The agent generates privileged commands internally, verifies worker,
+boot, firmware and current-host identity, and never accepts request-supplied
+shell. External maintenance arms loopback rollback before switching and leaves
+the original worker connected until external SDB and rollback retirement are
+verified, then disables the agent. Loopback repair restores external access on
+failure and re-enables the agent only after verified acquisition. This works with
+`allow_public_shell:false`; it is not a generic command endpoint. The workflows
+completed both directions on S90D and QN90A on 2026-10-26. Reboot, standby,
+power loss and other firmware versions remain outside that targeted acceptance.
+
+## Loopback Hub updates
+
+`bin/deploy-ui --agent PRIVATE_RUN/client.json` uses `/v1/native/hub` for UI-only
+MiniHub001 updates while Developer Mode remains on `127.0.0.1`. This is a closed
+companion to the shared setup engine, not a generic replacement for SDB or the
+public execution API. It remains available with `allow_public_shell:false`.
+
+The coordinator generates every worker command internally. The route supports
+only Hub snapshots, package backups, retained-backup verification, installation
+of a digest-matched WGT staged as
+`/opt/usr/home/owner/share/tmp/sdk_tools/hub-REQUEST_ID.wgt`, and Hub launch.
+This canonical backing path avoids the `/home` symlink on QN90A; the native
+worker never follows symlink components. Device,
+firmware, architecture and boot guards precede execution. Install additionally
+requires an idle Samsung installer, the expected managed registration and exact
+current file hashes. Before invoking Samsung's SDK-compatible `pkgcmd -q -G`
+installation, it makes the root-owned staged package read-only and assigns the
+ordinary `User` SMACK label, then verifies its digest again. It reads back the
+target version, registration and content afterward. Staged files remain available
+for diagnosis after an uncertain result.
+
+The host retains signing verification, owner approval, setup locks/journals and
+forward-versioned signed recovery. Request IDs are submitted once. A lost reply
+is reconciled only through `/v1/native/status` and `/v1/requests/REQUEST_ID`; the
+client never blindly repeats the mutation. A run cannot switch between SDB and
+agent transport during resume or rollback. Direct on-TV package installation is
+readback-verified on both owned TVs on 2026-10-26; physical launch and remote
+navigation were not part of that check.
 
 ## Trust boundary
 

@@ -19,6 +19,46 @@ and signs from current source, prints one summary, then updates in place. Omit
 `--yes` for an interactive confirmation. Without an interactive terminal,
 explicit `--yes` is required.
 
+Both selections build the same unified Hub bytes. Runtime model detection
+selects model-specific behavior; each TV still uses its own signing profile,
+identity checks, backup and recovery journal.
+
+### Update while Developer Mode uses loopback
+
+An enrolled agent with native Hub-deployment support can carry the same UI-only
+workflow without changing Samsung's Host PC IP away from `127.0.0.1`:
+
+```sh
+bin/deploy-ui plan --device qn90a --agent PRIVATE_RUN/client.json
+bin/deploy-ui apply --device qn90a --agent PRIVATE_RUN/client.json --launch --yes
+bin/deploy-ui verify --device qn90a --agent PRIVATE_RUN/client.json
+```
+
+Use the client enrollment for the selected TV, not the other TV's credentials.
+The agent must report a ready native worker and `hub_deployment` schema 1. An
+older agent must be updated and verified through the normal agent-deployment
+workflow first; `deploy-ui` does not fall back to SDB or enable public shell
+execution.
+
+The host still runs UI tests, builds and verifies the signed WGT, prints the plan,
+and requires approval. The agent exposes only fixed MiniHub001 snapshot, backup,
+backup-verification, staged-install and launch operations. Requests contain no
+shell or arbitrary paths. Each install is bound to the selected device, firmware,
+architecture, boot, current package version and exact before/after content hashes.
+The staged upload digest, managed registration and installed bytes are checked.
+
+Resume and rollback must use the same transport recorded in the journal:
+
+```sh
+bin/deploy-ui resume --device qn90a --agent PRIVATE_RUN/client.json --run RUN_ID --yes
+bin/deploy-ui rollback --device qn90a --agent PRIVATE_RUN/client.json --run RUN_ID --yes
+```
+
+`--agent` is intentionally rejected by full `tv-setup` and launcher scopes. Direct
+on-TV `pkgcmd` installation and installed-byte readback completed on both owned
+TVs on 2026-10-26. Physical launch and remote-navigation behavior still require
+separate hardware acceptance.
+
 `--launch` closes/reopens Hub after the update and checks its foreground app ID.
 It interrupts the current screen. Omit it to let the UI load at its next normal
 start. No reboot, Home routing, native helper restart, app cleanup, or NAS changes
@@ -73,8 +113,9 @@ bin/deploy-ui rollback --device qn90a --run RUN_ID --yes
 ```
 
 These commands accept only UI deployment journals. Use `tv-setup` for a full-setup
-run. Keep the original source checkout and site/trust configuration for recovery;
-source or destination drift blocks it. Recovery does not rerun browser tests.
+run. Keep the site/trust configuration and retained packages for recovery;
+destination or trust drift blocks it. Source revisions are provenance and do not
+require the original checkout. Recovery does not rerun browser tests.
 
 An uncertain installation is not retried automatically. Inspect its private log
 and confirm the installer is idle before explicitly using

@@ -16,7 +16,8 @@ Start with [UI development](../../../docs/guides/ui-development.md). Read
 - `web/index.html`, `web/style.css`: structure, layout and appearance.
 - `web/hub.js`: screens, remote input and focus restoration.
 - `web/model.js`, `web/presentation.js`: saved favorites/navigation and artwork.
-- `web/bridge.js`, `web/feedback.js`, `web/telemetry*.js`: platform adapters.
+- `web/bridge.js`, `web/device.js`, `web/feedback.js`, `web/telemetry*.js`:
+  platform adapters and exact runtime model identification.
 - `preview/`: shared mocks, scenarios and workbench; never shipped.
 
 Run `npm run dev` and inspect the printed loopback URL. Use another `PORT` if an
@@ -36,8 +37,10 @@ while iterating and `npm test` before handoff; screenshots are not visual assert
 
 If adding shipped assets, update the shared `tvsetup/planner.py::hub_sources`
 manifest; the installed-file inventory in `tvsetup/transport.py` derives from it.
-Packaging and signing consume that manifest;
-retain model-specific idle/monitoring additions when packaging QN90A.
+Packaging and signing consume that manifest. S90D and QN90A packages must retain
+identical source bytes; gate model-specific idle/monitoring behavior on exact
+runtime identity instead of creating per-model source variants. Keep the native
+WebView's unconfigured variant separate.
 
 Document visible changes and remaining hardware checks. UI work alone does not
 include installation. For an explicitly requested deployment, follow

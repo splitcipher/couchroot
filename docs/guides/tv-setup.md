@@ -16,7 +16,8 @@ journals and signing checks while preserving full-setup choices.
 
 
 `tv-setup` is unofficial, firmware-specific tooling for TVs you own or administer.
-It offers five commands: `plan`, `apply`, `status`, `verify`, and `rollback`.
+It offers seven commands: `plan`, `apply`, `status`, `verify`, `rollback`,
+`repair-sdk-host`, and `external-sdk-host`.
 **This release candidate has not completed the full hardware setup/recovery
 acceptance matrix.** See [release blockers](../project/release-readiness.md). The
 2026-09-21 [shared telemetry rollout](telemetry.md#service-unification-validation--2026-09-21)
@@ -28,7 +29,7 @@ full-setup or recovery paths.
 
 | Model | Exact firmware | Historical integration | Current CLI apply/recovery |
 | --- | --- | --- | --- |
-| QN85QN90AAFXZA (QN90A) | `T-NKM2AKUC-2301.1` | Verified on one owner's TV | Hub/service verified; full setup acceptance pending |
+| QN85QN90AAFXZA (QN90A) | `T-NKM2AKUC-2310.0` | Certified baseline on one owner's TV | Hub/service verified; full setup acceptance pending |
 | QN55S90DAFXZA (S90D) | `T-PTMDAKUC-0090-2130.0` | Verified on one owner's TV | Hub/service verified; full setup acceptance pending |
 | Other sizes, regions, models or firmware | Any other combination | Unverified | Unsupported; preflight refuses |
 
@@ -84,7 +85,7 @@ Install the .NET SDK selected by `global.json` (10.0.301), OpenSSL, Git and Open
 .NET restores the TV's `netcoreapp3.1`/`net6.0` reference packs; do not change the TV
 runtime or retarget the payloads to the host runtime. These old target runtimes
 are a maintenance constraint. The dependency checker is offline and never contacts
-a device. Node 22 and Playwright are only needed for web tests.
+a device. Node 24 and Playwright are only needed for web tests.
 
 Obtain Samsung SDB and the Tizen CLI/certificate tools from their official
 installation channels, under their vendor terms. They are **not redistributed**
@@ -220,6 +221,99 @@ bin/tv-setup rollback --device qn90a --run RUN_ID --yes
 Unknown firmware/resources/protection metadata or incomplete uninstalls block
 apply.
 
+## Request external SDB maintenance
+
+For an enrolled TV already using Developer Mode loopback and the committed
+native worker, request a switch back to this computer with:
+
+```sh
+bin/tv-setup external-sdk-host --device qn90a --agent PRIVATE_RUN/client.json
+```
+
+Preparation uses the authenticated agent to read the live host and verify the
+single retained SDK recovery helper. The displayed plan derives this computer's
+routed address for the selected TV; review it before applying. The transaction
+arms a 120-second rollback to loopback before scheduling the external switch
+after 10 seconds. It keeps the original authenticated native worker alive while
+it verifies live external SDB access, retires the rollback only after that worker
+is confirmed and the rollback is proved unfired, then disables the agent and
+verifies SDB again for maintenance. It never tries to reacquire a new worker
+while Developer Mode points externally. No package, reboot, deployment, or
+public-shell policy change is included.
+
+Use `repair-sdk-host` to return to loopback and re-enable the agent afterward.
+If the command is interrupted, resume its displayed run instead of submitting a
+new transition:
+
+```sh
+bin/tv-setup external-sdk-host --device qn90a --agent PRIVATE_RUN/client.json \
+  --resume RUN_ID --yes
+```
+
+The final disable and SDB verification are idempotently resumable after rollback
+retirement; they never rearm a transition. A failed switch or verification waits
+for the bounded rollback and verifies loopback/native-worker recovery. This
+workflow completed loopback → external → loopback checks on both owned TVs on
+2026-10-26. That targeted result does not qualify reboot, standby, power loss or
+other firmware versions.
+
+To rehearse the failure path itself, add `--test-rollback` to the same authorized
+command. After external SDB and the original native worker are verified, the
+command deliberately leaves rollback armed instead of retiring it. It waits for
+the real 120-second timer, requires both switch and rollback services to report
+`Result=success` and `ExecMainStatus=0`, then verifies loopback and native-worker
+recovery. Success ends as `rollback-verified` with the agent enabled; this test
+does not install a package or change public-shell policy.
+
+## Repair Developer Mode loopback
+
+Normal full setup requires Developer Mode to point at `127.0.0.1`. If it still
+points at this computer, full setup stops with a repair remedy instead of
+starting a deployment whose native worker cannot reacquire. Hub-only deployment
+does not use or change this setting.
+
+For an enrolled TV with the committed native worker and its verified retained
+SDK recovery helper, run:
+
+```sh
+bin/tv-setup repair-sdk-host --device qn90a --agent PRIVATE_RUN/client.json
+```
+
+Preparation and the displayed plan are read-only. Apply only after reviewing
+them; use `--yes` for the usual noninteractive owner-approved invocation. The
+repair arms a 120-second rollback to the original host, then schedules the
+loopback switch after 10 seconds. It does not install a package, reboot, change
+the public-shell policy, or deploy a new agent.
+
+After loopback acquisition, the agent checks the worker identity and committed
+executable bytes. A closed, digest-bound native operation then retires only the
+exact rollback timer and proves its service never fired. Success therefore does
+not wait for the fallback deadline or switch the host a second time.
+
+If acquisition fails, the command waits for the bounded rollback, verifies the
+original external SDK host and unit readbacks, and exits nonzero. It does not
+retry automatically. A fired fallback means the worker is not verified; inspect
+the retained run before requesting a fresh repair.
+
+Keep the displayed run ID. After an interrupted command or lost reply, resume
+that exact private journal:
+
+```sh
+bin/tv-setup repair-sdk-host --device qn90a --agent PRIVATE_RUN/client.json \
+  --resume RUN_ID --yes
+```
+
+Resume reconciles observed agent and exact unit state before any fresh request.
+It adopts confirmed armed timers and inspects uncertain native finalization
+rather than blindly replaying mutations. Partial arming continues only while a
+verified rollback remains live with sufficient margin; otherwise it uses the
+fallback path. The original source checkout is not required.
+
+This transaction completed on both owned TVs on 2026-10-26. Package rollback,
+installed-byte readback and owner approval for deployment remain separate,
+unchanged safeguards; reboot, standby, power loss and other firmware versions
+were not part of this targeted acceptance.
+
 ```sh
 bin/tv-setup apply --device qn90a --keep GHI3a0zMSx
 bin/tv-setup plan --device s90d --components hub,screensaver
@@ -292,9 +386,11 @@ rechecks state, records intent, submits each mutation once and verifies readback
 Private journals use atomic replacement/fsync and 0600 files. They live under
 `$TV_SETUP_STATE`, defaulting to `$SAMSUNG_TV_TOOLKIT/setup`. TV backup directories
 are `/opt/minimal-tv-setup/RUN_ID/`; NAS backups stay in its telemetry-backups
-folder. Keep the original checkout, site/trust configuration and backups for
-unfinished runs. Destination/trust changes and source changes block recovery.
-Journal schema 2 includes saved-choice/ledger recovery. Use the original checkout
+folder. Keep the journal, site/trust configuration and backups for unfinished runs.
+Destination/trust changes still block recovery. The recorded source revision is
+provenance, not a checkout gate: frozen actions, signed artifact digests, backups
+and current-state readback authorize resume and rollback. Journal schema 2 includes
+saved-choice/ledger recovery. Use the original checkout
 for schema 1 or unbound journals; do not edit their schema number or upgrade an
 unfinished run in place.
 
@@ -344,9 +440,9 @@ you have accepted recovery. Runtime processes may hold old code until restart.
 
 ## Activation and verification
 
-### Disabled agent updates
+### Agent updates
 
-`python3 -m tvsetup.autonomous_root_trial --previous OLD --artifact NEW`
+`.venv/bin/python -m tvsetup.autonomous_root_trial --device DEVICE --previous OLD --artifact NEW --yes`
 updates the agent through the setup journal. Its `--credentials` option takes a
 **disabled provisioning directory**, not the HTTPS client's `client.json` used
 by `agent/client.py` and `tvsetup.native_gate`. The directory must contain:
@@ -374,11 +470,20 @@ generate replacement keys. If that provenance cannot be established, recover
 the enrollment first rather than creating a record to bypass the check.
 
 With approval, disable the installed agent using its enrolled authenticated API
-before the update. The trial checks that every installed provisioning digest
+before the update. The deployment checks that every installed provisioning digest
 matches the disabled record before installing; disabling alone does not prove a
 match. Missing, malformed, changed, or enabled local records are refused before
-device access. On failure, retain the journal and use the trial recovery path;
-do not automatically retry an uncertain install.
+device access. After preparation, the command prints the device, run ID, old/new
+versions and enrolled recovery package before the `--yes`-authorized apply. If
+apply or readback fails, it automatically restores that recovery package and
+verifies it. If recovery itself is uncertain, the pending journal blocks another
+apply until reconciled.
+
+Samsung resets the agent service's `app_onboot` and `app_autorestart` flags during
+installation. Deployment and package recovery finalize exactly those two flags on
+the enabled `MiniRoot01.Service` row, then require fresh registration and installed
+byte readback. Unknown registration schemas/values and intentionally disabled apps
+or packages are not automatically repaired.
 
 Package rollback restores the retained code using a newly signed, forward-versioned
 package (for example, a 0.7.53 update can recover the 0.7.52 code as version 0.7.54).
@@ -389,7 +494,9 @@ version and regenerated signatures; removed files must still be absent. Readback
 checks the recovery hashes and registered version. A lost reply can be reconciled
 against this exact record without re-signing or reinstalling. An unchanged or
 drifted result remains unconfirmed and is not automatically replayed. Keep the
-original checkout, journal, and both signed packages until recovery is accepted.
+journal and both signed packages until recovery is accepted. A newer source
+checkout can resume or roll back the frozen journal; it does not replace the
+content-bound recovery record.
 
 ### Inspecting setup
 
