@@ -186,5 +186,10 @@ worker performs structured inspection and retirement through
 `/v1/native/sdk-host`, without enabling the public shell. Lost replies are
 reconciled from agent and exact unit state rather than replayed. Failed
 acquisition waits for and verifies external SDK restoration. This transaction
-has fake-transport and local API coverage only; on-TV qualification remains a
-separate requirement.
+has fake-transport and local API coverage. On 2026-10-26, S90D agent 0.7.72
+also completed the owner-approved external-transition rollback rehearsal: after
+external SDB and the original worker were verified, finalization deliberately
+left rollback armed. The real switch and rollback services both fired with
+`Result=success` and `ExecMainStatus=0`; their timers elapsed, loopback readback
+matched, and the native worker returned with the agent enabled. QN90A rollback
+rehearsal, reboot, standby and power-loss recovery remain unverified.
