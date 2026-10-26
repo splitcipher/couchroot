@@ -174,8 +174,8 @@ The owner confirmed Hub launch, directional navigation, app launch/return, and
 Samsung Home fallback worked on both models. S90D also returned from standby
 with working Hub navigation. Authenticated post-standby checks verified agent
 readiness, loopback, disabled public shell, and no pending setup/SDK/native work.
-Restart and power-loss checks remain in progress; software readiness alone is
-not evidence of visible startup or navigation.
+Controlled-restart and QN90A power-loss checks remain in progress; software
+readiness alone is not evidence of visible startup or navigation.
 
 An S90D paired network-remote Power hold entered standby without changing the
 boot ID. A separate wake command restored the reported on state and ready agent.
@@ -186,3 +186,12 @@ operations remain disabled by the public-shell policy.
 The owner subsequently reported working automatic Hub launch after a physical
 Power hold, but fresh authenticated status still showed the original boot ID.
 That observation confirms usable Hub return, not a verified cold restart.
+
+S90D subsequently passed an actual unplug/replug test. The owner observed Hub
+launch automatically; authenticated checks verified a new boot, agent 0.7.76,
+enabled/connected/root-worker readiness, live SDK loopback, public shell disabled,
+and no pending setup/SDK/native work. No manual agent launch or recovery was used.
+The endpoint initially refused connections during startup. A first read-only SDK
+survey was rejected by the readiness gate; after readiness settled, a fresh
+survey completed and all 12 post-power-loss checks passed. Raw attempts remain
+private. Post-power-loss navigation awaits separate owner confirmation.
