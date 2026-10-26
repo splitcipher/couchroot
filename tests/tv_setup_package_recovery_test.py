@@ -71,6 +71,7 @@ class PackageRecoveryTests(unittest.TestCase):
             None, {"host": "192.0.2.1", "signing_profile": "fixture"}, {}, self.folder
         )
         self.state = self.state_for(self.desired, "0.7.53")
+        self.driver.ensure_installer_idle = Mock()
         self.driver.snapshot = lambda: copy.deepcopy(self.state)
         self.engine = Engine(self.driver, self.folder, "s90d", {})
         self.enterContext(
@@ -167,6 +168,56 @@ class PackageRecoveryTests(unittest.TestCase):
         if self.failure == "after":
             raise Refused("lost install reply")
         return "installed"
+
+    def failed_apply(self, *, damage=True):
+        self.state = self.state_for(self.prior, "0.7.52")
+        self.engine.doc["phase"] = "prepared"
+        self.engine.doc["actions"][0]["phase"] = "prepared"
+        self.driver.backup = lambda a, info, state: info
+        def execute(a, info, state):
+            self.driver.install_attempt = a.id
+            self.state = self.state_for(self.desired, "0.7.53")
+            if damage:
+                self.state["files"][PREFIX + "new.js"] = sha(b"partial installation")
+            raise Refused("installer/readback failed")
+        self.driver.execute = execute
+        self.engine.save()
+
+    def test_immediate_partial_install_restores_signed_recovery(self):
+        self.failed_apply()
+        with self.assertRaisesRegex(Refused, "recovery was restored and verified"):
+            self.engine.apply_with_recovery()
+        self.assertEqual(self.engine.doc["phase"], "rolled-back")
+        self.assertEqual(self.installs, 1)
+        self.assertEqual(self.state["files"][PREFIX + "shared.js"], sha(self.prior["shared.js"]))
+        self.assertEqual(self.state["files"][PREFIX + "new.js"], None)
+        self.driver.ensure_installer_idle.assert_called()
+
+    def test_partial_install_after_process_restart_does_not_grant_recovery(self):
+        self.failed_apply()
+        with self.assertRaises(Refused):
+            self.engine.apply()
+        with self.assertRaisesRegex(Refused, "drift"):
+            self.engine.rollback()
+        self.assertEqual(self.installs, 0)
+
+    def test_busy_installer_blocks_automatic_recovery(self):
+        self.failed_apply()
+        self.driver.ensure_installer_idle.side_effect = Refused("installer busy")
+        with self.assertRaisesRegex(Refused, "do not repeat installation"):
+            self.engine.apply_with_recovery()
+        self.assertEqual(self.installs, 0)
+
+    def test_drift_during_recovery_signing_is_not_overwritten(self):
+        self.failed_apply()
+        original = self.sign
+        def sign(argv):
+            original(argv)
+            self.state["files"][PREFIX + "shared.js"] = sha(b"later change")
+        with patch.object(self.driver.builder, "command", side_effect=sign):
+            with self.assertRaisesRegex(Refused, "do not repeat installation"):
+                self.engine.apply_with_recovery()
+        self.assertEqual(self.installs, 0)
 
     def test_forward_version_and_signatures_are_verified_without_changing_original(
         self,

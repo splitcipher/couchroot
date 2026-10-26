@@ -172,7 +172,7 @@ class Driver:
                 )
                 action.after[remote] = sha(members[member])
             info.update(artifact=str(path), sha256=sha(path.read_bytes()))
-            if action.before:
+            if action.before is not None:
                 old = self.find_recovery_package(action)
                 if old:
                     saved = self.folder / (action.id + "-recovery" + old.suffix)
@@ -182,8 +182,8 @@ class Driver:
                         recovery_sha256=sha(saved.read_bytes()),
                     )
                 else:
-                    info["recovery"] = (
-                        "No matching signed package; installed-file archive is forensic only. Use Samsung Store or a separately verified signed package."
+                    raise Refused(
+                        "Package update requires a matching verified signed recovery package in TV_SETUP_RECOVERY_DIR"
                     )
         elif action.kind in ("file", "preferences", "pairing"):
             if action.kind == "file":
@@ -421,10 +421,20 @@ class Driver:
         self.tv.root(script)
 
     def execute(self, action, info, state):
+        self.install_attempt = None
         if observed(action, state) != action.before:
             raise Refused("State changed since planning: " + action.id)
         kind = action.kind
         if kind == "package":
+            if action.before is not None:
+                if not info.get("recovery_package"):
+                    raise Refused(
+                        "Package update requires enrolled signed recovery before installation"
+                    )
+                recovery = Path(info["recovery_package"])
+                if sha(recovery.read_bytes()) != info.get("recovery_sha256"):
+                    raise Refused("Recovery archive changed")
+                verify_package(recovery, self.profile, action.options["package"])
             path = Path(info["artifact"])
             if sha(path.read_bytes()) != info["sha256"]:
                 raise Refused("Prepared package changed")
@@ -433,6 +443,7 @@ class Driver:
             )
             if action.options["package"] in ("MiniHubBoot", "MiniTelemetry"):
                 self.tv.sdk(managed_guard(self.profile))
+            self.install_attempt = action.id
             try:
                 if isinstance(self.tv, HubAgentTransport):
                     if action.options["package"] != "MiniHub001":
@@ -582,7 +593,8 @@ class Driver:
             if action.kind == "cache":
                 self.tv.root("systemctl daemon-reload\n", namespace=True)
             return
-        if current != action.after:
+        partial = info.get("failed_install") if action.kind == "package" else None
+        if current != action.after and (partial is None or current != partial["files"]):
             raise Refused("Rollback would overwrite subsequent drift: " + action.id)
         if action.kind == "uninstall":
             raise Refused(
@@ -660,6 +672,52 @@ class Driver:
                 self.reinstall_recovery(action, info)
         else:
             raise Refused("Unsupported rollback")
+
+    def failed_install_state(self, action, info, before, state):
+        """Bound immediate failed-apply recovery; never called for resumed drift."""
+        package = action.options["package"]
+        rows = [r for r in state["packages"] if r[0] == package]
+        prior = [r for r in before["packages"] if r[0] == package]
+        _, version = verify_package(Path(info["artifact"]), self.profile, package)
+        if (
+            len(rows) != 1
+            or len(prior) != 1
+            or not self.package_identity_ok(rows[0])
+            or rows[0][:3] != prior[0][:3]
+            or rows[0][4:] != prior[0][4:]
+            or rows[0][3] not in (prior[0][3], version)
+        ):
+            raise Refused("Failed install package identity/version changed")
+        files = observed(action, state)
+        if (
+            not isinstance(files, dict)
+            or not set(action.after).issubset(state["files"])
+            or set(files) != set(action.after)
+            or any(
+                digest is not None and not re.fullmatch(r"[a-f0-9]{64}", str(digest))
+                for digest in files.values()
+            )
+        ):
+            raise Refused("Failed install readback is unsafe or incomplete")
+        for path, digest in before["files"].items():
+            if path not in action.after and state["files"].get(path) != digest:
+                raise Refused("Unrelated files changed during failed install")
+        for key in (
+            "key_filter",
+            "task_filter",
+            "managed_app",
+            "developer_host",
+            "boot",
+        ):
+            if state.get(key) != before.get(key):
+                raise Refused("Unrelated state changed during failed install")
+        if [r for r in state["packages"] if r[0] != package] != [
+            r for r in before["packages"] if r[0] != package
+        ]:
+            raise Refused(
+                "Unrelated package registration changed during failed install"
+            )
+        return dict(files=files, version=rows[0][3])
 
     def recovery_members(self, action, info):
         """Derive the only permitted recovery content from retained signed inputs."""
@@ -823,9 +881,13 @@ class Driver:
                 )
                 output = self.tv.install_package(
                     path,
-                    expected_version=expected_version,
+                    expected_version=info.get("failed_install", {}).get(
+                        "version", expected_version
+                    ),
                     target_version=target_version,
-                    before_files=action.after,
+                    before_files=info.get("failed_install", {}).get(
+                        "files", action.after
+                    ),
                     after_files=info["forward_recovery"]["files"],
                 )
             else:

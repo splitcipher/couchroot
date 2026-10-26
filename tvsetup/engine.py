@@ -189,6 +189,9 @@ class Engine:
             )
 
     def apply(self):
+        # This capability is deliberately process-local: a later rollback cannot
+        # reinterpret arbitrary drift as damage caused by this install attempt.
+        self.failed_package_attempt = None
         self.check_resume()
         if self.doc["phase"] in ("configuration-applied", "finalizing"):
             return self.doc
@@ -228,6 +231,8 @@ class Engine:
                 if a.kind == "nas":
                     self.nas.execute(a, row["info"])
                 else:
+                    if a.kind == "package":
+                        self.failed_package_attempt = a.id
                     self.driver.execute(a, row["info"], before)
                 after = self.driver.snapshot()
                 if a.kind == "nas":
@@ -236,6 +241,7 @@ class Engine:
                 else:
                     self.driver.verify(a, before, after)
                 row["phase"] = "applied"
+                self.failed_package_attempt = None
                 self.save()
             self.doc["after"] = self.driver.snapshot()
             self.doc["phase"] = "configuration-applied"
@@ -250,7 +256,31 @@ class Engine:
                 self.save()
             raise
 
-    def rollback(self):
+    def apply_with_recovery(self):
+        try:
+            return self.apply()
+        except BaseException as apply_error:
+            try:
+                attempt = getattr(self, "failed_package_attempt", None)
+                if getattr(self.driver, "install_attempt", None) != attempt:
+                    attempt = None
+                manual = self.rollback(failed_attempt=attempt)
+            except BaseException as rollback_error:
+                raise Refused(
+                    "Apply and automatic recovery need inspection; do not repeat installation. Private run: "
+                    + str(self.folder)
+                ) from rollback_error
+            if manual:
+                raise Refused(
+                    "Apply failed; manual package recovery is required. Private run: "
+                    + str(self.folder)
+                ) from apply_error
+            raise Refused(
+                "Apply failed; enrolled recovery was restored and verified. Private run: "
+                + str(self.folder)
+            ) from apply_error
+
+    def rollback(self, *, failed_attempt=None):
         if "local_commit" in self.doc:
             self.validate_local_state()
         self.doc["phase"] = "rolling-back"
@@ -267,6 +297,9 @@ class Engine:
                 ):
                     continue
                 a = Action(**row["action"])
+                partial = None
+                if a.kind == "package":
+                    self.driver.ensure_installer_idle()
                 state = self.driver.snapshot()
                 target = a.before
                 if a.kind == "uninstall" and self.value(a, state) != a.before:
@@ -305,7 +338,17 @@ class Engine:
                             self.save()
                             continue
                     if self.value(a, state) != a.after:
-                        raise Refused("Package drift blocks recovery: " + a.id)
+                        if (
+                            failed_attempt != a.id
+                            or row["phase"] != "uncertain"
+                            or record
+                        ):
+                            raise Refused("Package drift blocks recovery: " + a.id)
+                        partial = self.driver.failed_install_state(
+                            a, row["info"], row["before_state"], state
+                        )
+                        row["failed_install_observed"] = partial
+                        self.save()
                     if row["phase"] == "rolling-back":
                         raise Refused(
                             "Recovery install outcome unconfirmed; inspect without replay: "
@@ -317,12 +360,30 @@ class Engine:
                         )
                         self.save()
                     target = self.driver.recovery_target(a, row["info"])
+                    if partial is not None:
+                        # Signing may take time. Do not overwrite changes made
+                        # since the immediate failure observation.
+                        self.driver.ensure_installer_idle()
+                        fresh = self.driver.snapshot()
+                        if (
+                            self.driver.failed_install_state(
+                                a, row["info"], row["before_state"], fresh
+                            )
+                            != partial
+                        ):
+                            raise Refused("Package changed while preparing recovery")
+                        state = fresh
                 row["phase"] = "rolling-back"
                 self.save()
                 if a.kind == "nas":
                     self.nas.rollback(a, row["info"])
                 else:
-                    self.driver.rollback(a, row["info"], state)
+                    info = (
+                        row["info"]
+                        if partial is None
+                        else {**row["info"], "failed_install": partial}
+                    )
+                    self.driver.rollback(a, info, state)
                 after = self.driver.snapshot()
                 if self.value(a, after) != target:
                     raise Refused("Rollback readback failed: " + a.id)
@@ -364,6 +425,13 @@ class Engine:
             and self.doc.get("pilot", {}).get("status") == "disabled-update"
             and self.doc.get("local_before") is None
         ):
+            if (
+                self.doc.get("coordinator") is not None
+                and self.doc["coordinator"].get("verified") is not True
+            ):
+                raise Refused(
+                    "Coordinator readiness must be verified before completing this update"
+                )
             self.doc["phase"] = "complete"
             self.save()
             return

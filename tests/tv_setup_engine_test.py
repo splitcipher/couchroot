@@ -11,6 +11,7 @@ from tvsetup.operations import observed
 
 class FakeDriver:
     def __init__(self):self.state={'files':{'/test':None}};self.executions=0;self.backups=0;self.fail=None;self.before_rollback=None
+    def ensure_installer_idle(self):pass
     def snapshot(self):return copy.deepcopy(self.state)
     def prepare(self,a):return {'artifact':'private'}
     def backup(self,a,info,s):self.backups+=1;return info

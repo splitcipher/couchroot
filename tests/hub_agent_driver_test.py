@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from tvsetup.common import sha
+from tvsetup.common import Refused, sha
 from tvsetup.config import profile
 from tvsetup.hub_agent import HubAgentTransport
 from tvsetup.operations import Driver
@@ -65,6 +65,8 @@ class HubAgentDriverTests(unittest.TestCase):
         info.update(
             artifact=str(self.package),
             sha256=sha(self.package.read_bytes()),
+            recovery_package=str(self.package),
+            recovery_sha256=sha(self.package.read_bytes()),
         )
         with (
             patch("tvsetup.operations.verify_package", return_value=({}, "1.2.3")),
@@ -111,6 +113,16 @@ class HubAgentDriverTests(unittest.TestCase):
             before_files=self.action.after,
             after_files=self.action.before,
         )
+
+    def test_missing_recovery_refuses_before_install_even_for_old_prepared_runs(self):
+        info = dict(artifact=str(self.package), sha256=sha(self.package.read_bytes()))
+        with self.assertRaisesRegex(Refused, "enrolled signed recovery"):
+            self.driver.execute(self.action, info, {"packages": [ROW], "files": self.action.before})
+        self.tv.install_package.assert_not_called()
+        with patch.object(self.driver.builder, "package", return_value=(self.package, {"hub.js": b"new"})), patch.object(self.driver, "find_recovery_package", return_value=None):
+            with self.assertRaisesRegex(Refused, "verified signed recovery"):
+                self.driver.prepare(self.action)
+        self.tv.install_package.assert_not_called()
 
     def test_rollback_verifies_backup_through_agent(self):
         where = "/opt/minimal-tv-setup/run/001-hub-deadbeef"
