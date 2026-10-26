@@ -105,7 +105,8 @@ execute:async script=>{process.stdout.write(script);return {exit_code:0,timed_ou
         self.run_script(generator,self.rollback,'retire')
         # The helper refuses an unrelated host without overwriting it.
         (self.root/'host').write_text('192.0.2.99')
-        self.command(str(self.code/'sdk-host-recovery'),'set','127.0.0.1','192.0.2.75','0',check=False)
+        refused = self.command(str(self.code/'sdk-host-recovery'),'set','127.0.0.1','192.0.2.75','0',check=False)
+        self.assertNotEqual(refused.returncode, 0)
         self.assertEqual((self.root/'host').read_text(),'192.0.2.99')
 
     def test_python_failed_forward_settlement(self):
