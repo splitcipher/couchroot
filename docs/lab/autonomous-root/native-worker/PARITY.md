@@ -2,7 +2,7 @@
 
 This document records the original file/record parity phase. Later service
 selection and recovery work is summarized in the [current release status](../../../project/release-readiness.md)
-and [qualification snapshot](MIGRATION.md#current-qualification-snapshot).
+and [historical qualification notes](MIGRATION.md#historical-qualification-and-implementation-notes).
 Statements below about future integration apply to that earlier phase.
 
 This phase implements the file-access and retained-record portions of the
@@ -36,7 +36,8 @@ be created; caller-selected parent directories must exist. The native scope's
 Uploads retain their parent descriptor until commit/close. Commit revalidates
 that the pathname still resolves to that parent. If it was moved, replaced or
 changed into a symlink, publication fails and cleanup removes the temporary file
-through the original descriptor. This is not a filesystem-wide compare-and-swap;
+through the original descriptor. A destination is reserved to one active upload
+across the begin/write/commit sequence. This is not a filesystem-wide compare-and-swap;
 independent writers must still be quiesced. A parent can change after validation,
 so no stronger concurrency guarantee is claimed. Create-only and current-hash
 replacement retain the existing publication semantics.

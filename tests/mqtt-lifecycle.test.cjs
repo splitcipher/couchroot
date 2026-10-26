@@ -143,6 +143,7 @@ test('failed API startup clears the optional MQTT timer and stops acquisition', 
     './worker-state': { prepareWorkerState: () => ({}) },
     './agent': { createAgent: () => agent },
     './mqtt-lifecycle': { createMqttLifecycle },
+    './audit': { AuditLog: class {} },
     './api': {
       createApi: () => {
         throw Error('certificate unavailable');

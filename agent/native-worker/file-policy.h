@@ -1,25 +1,9 @@
 /* Production path policy. Traversal holds directory descriptors and never
  * follows symlink components. The experiment policy remains the default.
  * SPDX-License-Identifier: 0BSD */
+#include "path-policy.h"
 static int production_files;
 static char staging_root[PATH_MAX];
-static int path_below(const char *path, const char *base) {
-  size_t n = strlen(base);
-  return !strncmp(path, base, n) && path[n] == '/' && path[n + 1];
-}
-static int canonical_file(const char *path) {
-  if (!path || path[0] != '/' || strlen(path) >= PATH_MAX || !path[1])
-    return 0;
-  for (const char *p = path + 1; *p;) {
-    const char *end = strchr(p, '/');
-    size_t n = end ? (size_t)(end - p) : strlen(p);
-    if (!n || n > 255 || (n == 1 && *p == '.') ||
-        (n == 2 && p[0] == '.' && p[1] == '.') || (end && !end[1]))
-      return 0;
-    p += n + (end != NULL);
-  }
-  return 1;
-}
 static int file_path_allowed(const char *path, int upload) {
   if (!canonical_file(path))
     return 0;
@@ -37,10 +21,12 @@ static int file_path_allowed(const char *path, int upload) {
            strcmp(path, "/dev") && !path_below(path, "/dev");
   return path_below(path, root) || path_below(path, staging_root) ||
          path_below(path, "/home/owner/share/tmp/sdk_tools") ||
+         path_below(path, "/opt/usr/home/owner/share/tmp/sdk_tools") ||
          path_below(path, "/opt/couchroot-agent/files");
 }
 /* At most two new descriptors during traversal. Only the fixed managed files
- * directory may be created; arbitrary parents must already exist. */
+ * directory and Samsung's shared SDK staging directory may be created;
+ * arbitrary parents must already exist. */
 static int file_parent(const char *path, int upload, char name[256]) {
   if (!file_path_allowed(path, upload)) {
     errno = EINVAL;
@@ -60,9 +46,16 @@ static int file_parent(const char *path, int upload, char name[256]) {
     strcat(walked, "/");
     strcat(walked, part);
     int managed = upload && !strcmp(walked, "/opt/couchroot-agent/files");
-    if (managed && mkdirat(current, part, 0700) && errno != EEXIST) {
-      close(current);
-      return -1;
+    int sdk_staging = upload &&
+                      !strcmp(walked, "/opt/usr/home/owner/share/tmp/sdk_tools");
+    int created = 0;
+    if ((managed || sdk_staging) && mkdirat(current, part, 0700)) {
+      if (errno != EEXIST) {
+        close(current);
+        return -1;
+      }
+    } else if (managed || sdk_staging) {
+      created = 1;
     }
     int next =
         openat(current, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -70,9 +63,13 @@ static int file_parent(const char *path, int upload, char name[256]) {
     if (next < 0)
       return -1;
     current = next;
-    if (managed) {
+    if (managed || created) {
       struct stat st;
-      if (fstat(current, &st) || st.st_uid || fchmod(current, 0700)) {
+      /* SDK and the app service both use this directory, so only the directory
+       * is shared. Uploaded files stay root-owned and private until the closed
+       * Hub installer deliberately applies Samsung's package-reader mode. */
+      if (fstat(current, &st) || st.st_uid ||
+          fchmod(current, sdk_staging ? 0777 : 0700)) {
         close(current);
         return -1;
       }

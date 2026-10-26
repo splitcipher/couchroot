@@ -87,6 +87,17 @@ class NativeWorkerTests(unittest.TestCase):
         self.assertEqual((self.root/'file').read_bytes(),data)
         id=self.begin(b'replacement',expected=hashlib.sha256(data).hexdigest());self.assertTrue(self.upload(id,b'replacement')['ok']);self.assertTrue(self.op('file.commit',transfer_id=id)['ok'])
         self.assertEqual((self.root/'file').read_bytes(),b'replacement')
+    def test_upload_destination_is_owned_until_close_or_commit(self):
+        first=b'first';digest=hashlib.sha256(first).hexdigest()
+        transfer=self.begin(first,path='reserved')
+        conflict=self.op('file.begin',path=str(self.root/'reserved'),size=len(first),sha256=digest,expected_sha256='absent')
+        self.assertFalse(conflict['ok']);self.assertIn('active upload',conflict['error'])
+        other=self.begin(b'other',path='other');self.assertTrue(self.op('file.close',transfer_id=other)['ok'])
+        self.assertTrue(self.op('file.close',transfer_id=transfer)['ok'])
+        transfer=self.begin(first,path='reserved');self.assertTrue(self.upload(transfer,first)['ok'])
+        self.assertTrue(self.op('file.commit',transfer_id=transfer)['ok'])
+        transfer=self.begin(b'next',path='reserved',expected=digest)
+        self.assertTrue(self.op('file.close',transfer_id=transfer)['ok'])
     def test_mqtt_cannot_start_from_bounded_or_bootstrap_worker(self):
         result=self.op('mqtt.start',device='qn90a',firmware='fixture',version='test')
         self.assertFalse(result['ok'])
@@ -543,6 +554,21 @@ class NativeWorkerTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('NATIVE_WORKER_FAULT_TEST'),'requires separate fault-injection build')
     def test_new_thread_memory_fault_recovery(self):
         self.check_memory_fault(1)
+    @unittest.skipUnless(os.environ.get('NATIVE_WORKER_FAULT_TEST'),'requires separate fault-injection build')
+    def test_fatal_job_output_bypasses_locked_atexit_cleanup(self):
+        self.restart(extra_env={'COUCHROOT_NATIVE_JOB_OUTPUT_FATAL':'1'})
+        self.start_job(':',id='native-fatal-output')
+        self.assertEqual(self.completed('native-fatal-output')['exit_code'],0)
+        self.seq+=1
+        request=dict(op='job.output',id='native-fatal-output',stdout_cursor=0,stderr_cursor=0)
+        self.send(f'OP\t{self.seq}\t'+base64.b64encode(json.dumps(request).encode()).decode())
+        self.proc.wait(timeout=2)
+        self.assertEqual(self.proc.returncode,1)
+        record=json.loads((self.root/'.jobs/native-fatal-output.json').read_text())
+        self.assertEqual(record['state'],'completed')
+        self.assertFalse((self.root/'.jobs/guardian').exists())
+        self.restart()
+        self.assertEqual(self.job('job.status','native-fatal-output')['result']['state'],'completed')
     @unittest.skipUnless(os.environ.get('NATIVE_WORKER_FAULT_TEST'),'requires separate fault-injection build')
     def test_progress_watchdog_when_pulse_thread_healthy(self):
         for thread,reason in [(0,'active-request-stalled'),(1,'job-monitor-stalled')]:

@@ -1,64 +1,24 @@
-# Native agent parity and .NET retirement plan
+# Native agent parity and .NET retirement history
 
-Status: owner-authorized native rollout, 2026-10-19. The original review below used baseline
-`f3f911e`, including runtime changes `43ec7bc` and `f9e6d0c`. Historical progress
-entries retain their original qualification limits; use the current snapshot
-below for installed state. The plan itself does not authorize device changes.
+Status: historical migration plan. Current source packages only the native root
+worker; the small .NET capability-entry bridge is not a managed-worker fallback.
+Use [current release readiness](../../../project/release-readiness.md) for the
+active hardware gates and [agent support](../../../../agent/README.md#support)
+for the current acquisition/package contract. This document does not authorize
+device changes.
 
-## Current qualification snapshot
-
-Both TVs now run signed **0.7.52 with the native worker selected**. The 7 KiB
-`NativeEntry.dll` remains the small .NET capability-entry bridge. No old managed
-root-agent process remained at final acceptance. The firmware runtime, packaged
-managed fallback and signed rollback packages are retained for recovery.
-
-Both installations verified all 86 packaged entries and preserved enrollment,
-protected-file hashes and original saved jobs. Bounded public native operations,
-selected-native disable/enable, and return to managed passed on both models.
-Temporary test jobs were forgotten and final SDK rescue timers retired unfired.
-QN90A also passed the service-restart check. S90D's original quick restart remains
-a failed trial. Follow-up reproduced the failure before helper cleanup: the new
-worker reused the old WRT host while it was still shutting down. The corrected
-SDK maintenance procedure waits for that host to exit before launching once.
-Stop, wait and launch took about 115 seconds on unchanged 0.7.52; a different WRT
-host and native worker passed readiness, state preservation and stability checks
-after cleanup. See [restart evidence](s90d-service-restart-fix-results.json).
-
-A real S90D teardown interruption on 0.7.51 exposed a resume-path gap. Version
-0.7.52 reuses the existing receipt reconciler before native activation, without
-replaying launch or shutdown. Local failure and ownership tests passed; normal
-0.7.52 migration and recovery passed on both TVs. Original uncertain requests
-remain recorded, not rewritten as successful.
-
-See [rollout evidence](native-bridge-rollout-results.json). No reboot, standby,
-interrupted-power or new endurance trial was performed. S90D now has one accepted
-same-boot maintenance restart; unattended restart reliability and clean-boot
-qualification remain open. Keep the bridge and fallback;
-a native-only entry rewrite and fallback removal are deferred. This rollout changes
-the root agent only; Hub, telemetry/settings and NAS services were not redeployed.
-
-## Release candidate scope
-
-The combined candidate is tracked in [release readiness](../../../project/release-readiness.md).
-Keep the small entry bridge, managed fallback, settings adapter, durable journals
-and independent SDK rescue. Do not make native selection the installation default
-or remove fallback while lifecycle qualification is open. Native-only capability
-entry and further runtime rewrites are deferred, not release prerequisites.
-
-`python3 -m tvsetup.native_components --model qn90a --output NEW_DIRECTORY`
-(also `s90d`) builds ordinary components without .NET. This is not an installable
-native-only agent. Signed packages still require managed builds. Installation
-and updates accept `--native-bundle` for setup acquisition through the existing
-engine; uncertain native requests are never replayed through managed fallback.
-See [usage](../../../../agent/native-acquisition/README.md#build-and-use).
+The original rollout and review below used baseline `f3f911e`, including runtime
+changes `43ec7bc` and `f9e6d0c`. Preserve their evidence and qualification limits,
+but do not treat their managed fallback, candidate-selection or native-only entry
+tasks as current work.
 
 ## Historical qualification and implementation notes
 
 The entries below describe their original revisions, states and limits. They
 are evidence, not an active work queue or the current installed state. In
 particular, the owner paused the earlier endurance trials and cleaned their
-controllers; neither shortened run qualified 24-hour endurance. Use the snapshot
-above and release-readiness tracker for current scope. Preserve original failed
+controllers; neither shortened run qualified 24-hour endurance. Use the current
+release-readiness tracker for current scope. Preserve original failed
 and uncertain trials without rewriting them as successful.
 
 S90D recovered from its incomplete service restart after the owner reapplied the

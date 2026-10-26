@@ -109,7 +109,8 @@ bin/couchroot-install rollback --device qn90a --launcher native \
 `status --device qn90a --launcher native --run RUN_ID` reads only the local journal;
 no site configuration or agent connection is needed. Recovery and verify use only
 the captured inputs, so supplying a new bundle/enrollment is rejected. Keep the
-original checkout for recovery because the shared engine binds source revisions.
+journal and signed backups for recovery. The recorded source revision is provenance;
+the frozen transaction and content checks authorize recovery from a newer checkout.
 Changing the destination, signing trust, agent server pin/port or client certificate
 also blocks recovery with that new configuration.
 

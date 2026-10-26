@@ -378,9 +378,9 @@ static void stop_signal(int sig) {
  * the monitor holds no descriptor; afterwards it opens at most one record at a
  * time, so admission keeps one slot in reserve for it. */
 static int descriptor_admission(int needed) {
-  pthread_mutex_lock(&jobs_mutex);
+  recovery_mutex_lock(&jobs_mutex);
   int good = descriptor_capacity(needed + 1);
-  pthread_mutex_unlock(&jobs_mutex);
+  recovery_mutex_unlock(&jobs_mutex);
   return good;
 }
 /* Peak descriptors each operation holds at once. A command needs both pipes
@@ -416,7 +416,7 @@ static J *resource_inventory(void) {
     if (helpers[i].id[0])
       json_object_array_add(hs, json_object_new_string(helpers[i].id));
   }
-  pthread_mutex_lock(&jobs_mutex);
+  recovery_mutex_lock(&jobs_mutex);
   for (int i = 0; i < 16; i++) {
     if (!jobs[i].id[0]) continue;
     J *j = obj();
@@ -425,7 +425,7 @@ static J *resource_inventory(void) {
     boolean(j, "monitor_finished", jobs[i].finished);
     json_object_array_add(js, j);
   }
-  pthread_mutex_unlock(&jobs_mutex);
+  recovery_mutex_unlock(&jobs_mutex);
   json_object_object_add(r, "transfers", ts);
   json_object_object_add(r, "jobs", js);
   json_object_object_add(r, "helpers", hs);
@@ -578,6 +578,13 @@ static J *operation(J *request, Wire *w, const char *seq) {
           !hexvalid(sha, 64) || !expected ||
           (strcmp(expected, "absent") && !hexvalid(expected, 64)))
         return failure("Invalid upload metadata");
+      /* One upload spans several independently serialized HTTPS requests.
+       * Reserve its destination until commit/close so another session cannot
+       * change the target underneath this session's hash precondition. */
+      for (int i = 0; i < 8; i++)
+        if (transfers[i].fd >= 0 && transfers[i].upload &&
+            !strcmp(transfers[i].path, path))
+          return failure("Target already has an active upload");
     }
     char leafname[256];
     int parent =
