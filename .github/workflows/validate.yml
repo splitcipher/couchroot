@@ -10,6 +10,23 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  sdk-systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -t couchroot-systemd-tests -f tests/systemd/Dockerfile .
+      - run: |
+          docker run -d --name couchroot-systemd-tests --network none --privileged \
+            --cgroupns private --tmpfs /run --tmpfs /tmp \
+            --mount type=bind,src="$PWD",dst=/src,readonly couchroot-systemd-tests
+          for attempt in $(seq 1 30); do
+            docker exec couchroot-systemd-tests systemctl is-system-running --wait && break
+            sleep 1
+          done
+          docker exec -w /src couchroot-systemd-tests python3 -m unittest discover -s tests -p sdk_systemd_test.py
+      - if: always()
+        run: docker rm -f couchroot-systemd-tests
   offline:
     strategy:
       fail-fast: false
