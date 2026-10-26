@@ -789,3 +789,9 @@ class Driver:
             )
             raise
         (self.folder / (action.id + "-recovery-install.log")).write_text(output)
+        if action.options["package"] == "MiniRoot01":
+            from .service_registration import finalize_startup
+
+            # Recovery is an install too, so Samsung resets the same two flags.
+            finalize_startup(self.tv)
+

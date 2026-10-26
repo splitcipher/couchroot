@@ -99,6 +99,14 @@ class PackageRecoveryTests(unittest.TestCase):
             patch.object(self.driver.builder, "command", side_effect=self.sign)
         )
         self.enterContext(patch("tvsetup.operations.run", side_effect=self.install))
+        self.enterContext(
+            patch("tvsetup.service_registration.finalize_startup", side_effect=self.finalize)
+        )
+
+    def finalize(self, tv):
+        if self.failure == "flags":
+            raise Refused("startup finalize failed")
+        self.state["agent_registration"] = expected_registration()
 
     def state_for(self, members, version):
         files = package_files(members)
@@ -219,9 +227,9 @@ class PackageRecoveryTests(unittest.TestCase):
             self.engine.rollback()
         self.assertEqual(self.installs, 1)
 
-    def test_recovery_reset_flags_remains_pending_without_reinstall(self):
+    def test_recovery_finalize_failure_remains_pending_without_reinstall(self):
         self.failure = "flags"
-        with self.assertRaisesRegex(Refused, "startup registration"):
+        with self.assertRaisesRegex(Refused, "startup finalize failed"):
             self.engine.rollback()
         self.assertEqual(self.engine.doc['phase'], 'rollback-partial')
         self.engine.load()

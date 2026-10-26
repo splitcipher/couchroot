@@ -62,6 +62,35 @@ class RegistrationTests(unittest.TestCase):
         self.db.execute("UPDATE package_app_info SET app_disable='true'")
         self.assertEqual(self.capture()['reason'],'registration_disabled')
 
+    def test_finalize_repairs_only_known_reset_and_reads_back(self):
+        self.db.execute("UPDATE package_app_info SET app_onboot='false',app_autorestart='false' WHERE app_id=?", (reg.SERVICE,))
+        self.db.commit()
+        class TV:
+            def root(self, command):
+                return subprocess.check_output(['sh','-c',command], text=True, stderr=subprocess.STDOUT)
+        with patch.object(reg, 'PKG_DB', str(self.path)):
+            result = reg.finalize_startup(TV())
+        self.assertEqual(result['status'], 'expected')
+        self.assertEqual(self.capture()['status'], 'expected')
+        self.assertEqual(self.db.execute("SELECT app_onboot FROM package_app_info WHERE package='Other'").fetchone()[0], 'false')
+
+    def test_finalize_does_not_enable_disabled_or_unknown_registration(self):
+        from tvsetup.common import Refused
+        class TV:
+            def __init__(self): self.calls=[]
+            def root(self, command):
+                self.calls.append(command)
+                return subprocess.check_output(['sh','-c',command], text=True)
+        for column, value in (('app_disable','true'), ('app_onboot',None), ('app_onboot','unexpected')):
+            self.db.execute("UPDATE package_app_info SET app_disable='false',app_onboot='false',app_autorestart='false' WHERE app_id=?", (reg.SERVICE,))
+            self.db.execute(f"UPDATE package_app_info SET {column}=? WHERE app_id=?", (value,reg.SERVICE))
+            self.db.commit()
+            tv=TV()
+            with patch.object(reg, 'PKG_DB', str(self.path)):
+                with self.assertRaises(Refused): reg.finalize_startup(tv)
+            self.assertEqual(len(tv.calls), 1)
+            self.assertEqual(self.capture()['reason'], 'registration_disabled' if column=='app_disable' else 'unknown_flags')
+
     def test_missing_duplicate_wrong_package_and_component(self):
         self.insert()
         self.assertEqual(self.capture()['reason'],'duplicate_rows')

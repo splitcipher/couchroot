@@ -12,15 +12,10 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 class RegistryTest(unittest.TestCase):
-    def test_registry_has_only_the_two_reviewed_devices_and_capability_tables(self):
+    def test_registry_has_only_the_two_reviewed_devices(self):
         profiles = registry.profiles()
         self.assertEqual(set(profiles), {"qn90a", "s90d"})
         self.assertEqual(registry.accepted_devices(), ("qn90a", "s90d"))
-        for value in profiles.values():
-            self.assertEqual(set(value["capabilities"]), registry.CAPABILITIES)
-            self.assertTrue(
-                set(value["capabilities"].values()) <= registry.CAPABILITY_VALUES
-            )
 
     def _temporary_profiles(self):
         temporary = tempfile.TemporaryDirectory()
@@ -29,28 +24,6 @@ class RegistryTest(unittest.TestCase):
             source = REPO / "tvsetup/profiles" / (name + ".json")
             (folder / source.name).write_text(source.read_text())
         return temporary, folder
-
-    def test_malformed_capability_value_is_a_hard_error_on_each_load(self):
-        temporary, folder = self._temporary_profiles()
-        self.addCleanup(temporary.cleanup)
-        target = folder / "qn90a.json"
-        data = json.loads(target.read_text())
-        data["capabilities"]["standby"] = "experimental"
-        target.write_text(json.dumps(data))
-        with patch.object(registry, "PROFILE_DIR", folder):
-            with self.assertRaisesRegex(Refused, "Unknown capability value"):
-                registry.profiles()
-
-    def test_malformed_capability_schema_is_a_hard_error(self):
-        temporary, folder = self._temporary_profiles()
-        self.addCleanup(temporary.cleanup)
-        target = folder / "s90d.json"
-        data = json.loads(target.read_text())
-        del data["capabilities"]["cleanup"]
-        target.write_text(json.dumps(data))
-        with patch.object(registry, "PROFILE_DIR", folder):
-            with self.assertRaisesRegex(Refused, "Invalid capabilities"):
-                registry.profile("s90d")
 
     def test_invalid_runtime_or_nested_digest_is_a_hard_error(self):
         temporary, folder = self._temporary_profiles()
@@ -72,9 +45,7 @@ class RegistryTest(unittest.TestCase):
     def test_unreviewed_or_unverified_profile_cannot_expand_registry(self):
         temporary, folder = self._temporary_profiles()
         self.addCleanup(temporary.cleanup)
-        (folder / "s90c.json").write_text(
-            json.dumps({"id": "s90c", "capabilities": {}})
-        )
+        (folder / "s90c.json").write_text(json.dumps({"id": "s90c"}))
         with patch.object(registry, "PROFILE_DIR", folder):
             with self.assertRaisesRegex(Refused, "Unknown or mismatched"):
                 registry.accepted_devices()
@@ -126,18 +97,15 @@ class RegistryTest(unittest.TestCase):
             )
 
     def test_product_modules_do_not_hardcode_reviewed_identity(self):
-        # Identity lives in the profile. Only the firmware trial's explicit
-        # historical BASELINE pin may repeat it, to detect profile drift.
+        # Identity lives in the profile rather than parallel deployment paths.
         literals = {
             value[key]
             for value in registry.profiles().values()
             for key in ("model", "firmware")
         }
-        allowed = {"qn90a_firmware_trial.py"}
         found = [
             path.name + ":" + literal
             for path in sorted((REPO / "tvsetup").glob("*.py"))
-            if path.name not in allowed
             for literal in sorted(literals)
             if literal in path.read_text()
         ]

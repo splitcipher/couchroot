@@ -33,7 +33,6 @@ side by side to see the full shape; the fields fall into these groups.
 | Layout | `startup`, `chart_prefix`, `snapshot`, `dashboard_config_path` | How this model boots and where it stores state |
 | Optional-app cleanup | `cleanup`, `reasons` | Your own inventory of removable apps and why each is listed |
 | Build contract | `source_hashes`, `boot_artifacts`, `service_artifacts`, `helper_sha256`, `collector_sha256`, `saver_generated` | Reproducible builds of the components this model uses |
-| Capability record | `capabilities` | Evidence summarized from the setup, installer, compatibility and per-device guides |
 
 Two things make these values trustworthy rather than copied guesses:
 
@@ -51,9 +50,9 @@ Two things make these values trustworthy rather than copied guesses:
 ## The honest prerequisite: code and evidence, not just JSON
 
 The supported device list is built from the validated profile registry under
-`tvsetup/profiles/`. A profile must pass the registry schema, including its
-capability values; it cannot be added to private `site.json` or supplied as an
-unverified skeleton. The registry removes duplicated device-name lists, but it
+`tvsetup/profiles/`. A profile must pass the registry schema; it cannot be added to
+private `site.json` or supplied as an unverified skeleton. The registry removes
+duplicated device-name lists, but it
 does not make every registered profile compatible with every command. Launcher,
 startup, telemetry and transport paths can retain explicit model-specific
 requirements.
@@ -66,7 +65,7 @@ only a lead for research: the rule compares the first two underscore-delimited
 platform tokens, and does not grant support. Exact model and full platform
 matching still does not establish firmware support.
 
-Add a new profile only with a reviewed capability record, original resource and
+Add a new profile only with original resource and
 runtime hashes, model-specific transport evidence and a documented recovery
 path. Keep firmware, architecture, runtime, hash, signature, package-protection
 and cleanup allowlist checks strict. The registry changes which profile names

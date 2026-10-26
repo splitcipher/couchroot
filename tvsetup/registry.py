@@ -9,12 +9,6 @@ PROFILE_DIR = REPO / "tvsetup/profiles"
 # These are the only reviewed identities. Adding a profile requires an explicit
 # support review; a stray JSON file must never make a new target accepted.
 ACCEPTED_PROFILE_IDS = frozenset(("qn90a", "s90d"))
-CAPABILITIES = frozenset(
-    ("transport", "signed_install", "launcher", "home", "startup", "cleanup", "standby")
-)
-CAPABILITY_VALUES = frozenset(
-    ("verified", "verified_other_firmware", "untested", "refused")
-)
 IDENTITY_FIELDS = (
     "id",
     "name",
@@ -56,14 +50,6 @@ def profiles():
             raise Refused("Unknown or mismatched TV profile identity: " + path.name)
         if identity in result:
             raise Refused("Duplicate TV profile identity: " + identity)
-        capabilities = value.get("capabilities")
-        if not isinstance(capabilities, dict) or set(capabilities) != CAPABILITIES:
-            raise Refused("Invalid capabilities in TV profile " + identity)
-        if any(
-            not isinstance(status, str) or status not in CAPABILITY_VALUES
-            for status in capabilities.values()
-        ):
-            raise Refused("Unknown capability value in TV profile " + identity)
         if any(
             not isinstance(value.get(key), str) or not value[key]
             for key in IDENTITY_FIELDS

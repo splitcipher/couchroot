@@ -174,10 +174,6 @@ class Engine:
                 )
 
     def check_resume(self):
-        if self.doc["source_revision"] != source_revision():
-            raise Refused(
-                "Source changed since this run; use the original checkout for recovery"
-            )
         if self.doc["phase"] not in (
             "prepared",
             "partial",
@@ -252,10 +248,6 @@ class Engine:
             raise
 
     def rollback(self):
-        if self.doc["source_revision"] != source_revision():
-            raise Refused(
-                "Source changed since this run; use the original checkout for recovery"
-            )
         if "local_commit" in self.doc:
             self.validate_local_state()
         self.doc["phase"] = "rolling-back"
@@ -361,6 +353,17 @@ class Engine:
         self.check_resume()
         if self.doc["phase"] not in ("configuration-applied", "finalizing"):
             raise Refused("Verify all device changes before finalizing saved choices")
+        # Agent updates do not own setup choices or its component ledger. Older
+        # update journals therefore have no local-state transaction to publish.
+        # Initial disabled installations still remain pending for acceptance.
+        if (
+            self.doc.get("scope") == "autonomous-root-pilot"
+            and self.doc.get("pilot", {}).get("status") == "disabled-update"
+            and self.doc.get("local_before") is None
+        ):
+            self.doc["phase"] = "complete"
+            self.save()
+            return
         if "local_commit" not in self.doc:
             before = self.doc.get("local_before")
             if before is None:

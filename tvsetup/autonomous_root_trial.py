@@ -1,4 +1,4 @@
-"""Journaled, disabled-first agent installation using the shared setup engine."""
+"""Journaled, owner-approved agent deployment using the shared setup engine."""
 
 import argparse
 import json
@@ -125,6 +125,24 @@ def review_update(device, artifact, previous, site):
     )
 
 
+def apply_with_recovery(engine):
+    """Apply once; on any apply/readback failure, restore the enrolled inverse."""
+    try:
+        engine.apply()
+    except BaseException as apply_error:
+        try:
+            engine.rollback()
+        except BaseException as rollback_error:
+            raise Refused(
+                "Agent apply and automatic recovery both need inspection; "
+                "do not start another apply. Private run: " + str(engine.folder)
+            ) from rollback_error
+        raise Refused(
+            "Agent apply/verify failed; the enrolled recovery was restored and "
+            "verified. Inspect the private run before retrying: " + str(engine.folder)
+        ) from apply_error
+
+
 class PilotTransport(Transport):
     def __init__(self, profile, evidence, files, *, native_bundle=None):
         self.pilot_files = files
@@ -198,6 +216,15 @@ class PilotDriver(Driver):
         shutil.copyfile(source, target)
         target.chmod(0o600)
         return dict(artifact=str(target), sha256=sha(target.read_bytes()))
+
+    def execute(self, action, info, state):
+        super().execute(action, info, state)
+        if action.kind == "package":
+            from .service_registration import finalize_startup
+
+            # Samsung resets these flags during installation. Finalize them before
+            # the shared engine takes its independent installed-byte snapshot.
+            finalize_startup(self.tv)
 
     def verify(self, action, before, after):
         if observed(action, after) != action.after:
@@ -433,7 +460,22 @@ def update(
             root_acquisition=tv.root_acquisition,
         )
         engine.save()
-        engine.apply()
+        print(
+            json.dumps(
+                dict(
+                    plan="agent-update",
+                    device=device,
+                    run=identity,
+                    previous_version=old_version,
+                    version=new_version,
+                    recovery_package=str(recovery),
+                    startup_finalize="enable app_onboot and app_autorestart, then read back",
+                ),
+                indent=2,
+            )
+        )
+        apply_with_recovery(engine)
+        engine.finalize()
         return dict(run=identity, phase=engine.doc["phase"], device=device)
 
 

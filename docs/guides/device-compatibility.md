@@ -8,6 +8,11 @@ fresh hardware probe.
 | S90D | Firmware 2130.0, Tizen 9, ARMv7 | Preserve the verified launch bridge and explicit Samsung Home fallback. |
 | QN90A | Firmware 2301.1, Tizen 6, Chromium 76, ARMv7 | Treat this as the older browser baseline; maintain existing CSS and API fallbacks. |
 
+Both TV profiles package the same Hub source bytes. `web/device.js` identifies
+the exact model through Tizen's BUILD property; QN90A-only idle behavior and
+per-TV telemetry routes use that identity. Identification failures do not fall
+back to the other model. Package signing and device deployment remain separate.
+
 Keep shipped JavaScript compatible with the existing older-browser style.
 Avoid introducing unsupported syntax or browser APIs without a fallback. The
 Node-based workbench and tests may use modern syntax; they do not run on the TV.

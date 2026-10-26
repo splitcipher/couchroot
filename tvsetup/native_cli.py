@@ -247,13 +247,6 @@ def main(args):
                         "Native journal actions differ from captured transaction"
                     )
                 engine.load()
-                if args.command in ("resume", "rollback"):
-                    from .planner import source_revision
-
-                    if doc["source_revision"] != source_revision():
-                        raise Refused(
-                            "Source changed since this run; recover with its original checkout"
-                        )
                 if not local_only:
                     driver.io = connect(profile, folder, args.agent)
                 if args.command == "verify":

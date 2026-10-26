@@ -185,8 +185,6 @@ def describe(data):
         if relatives
         else None,
         "comparison": comparison,
-        "capabilities": dict(nearest["capabilities"]) if nearest else {},
-        "capability_scope": "Recorded profile evidence only; firmware and all installation gates still require independent checks.",
         "developer_mode": developer_state(data),
         "platform_family_rule": FAMILY_RULE,
         "firmware_verified": False,
@@ -217,9 +215,6 @@ def emit(result, as_json=False):
         print(
             f"  {row['field']}: expected {row['expected'] or 'unknown'}, found {row['found'] or 'not observed'} ({row['status']})"
         )
-    print("Profile capabilities (recorded evidence, not authorization):")
-    for key, value in result["capabilities"].items():
-        print("  " + key + ": " + value)
     print(
         "Developer Mode: "
         + result["developer_mode"]["mode"]
