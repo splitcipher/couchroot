@@ -170,6 +170,19 @@ injection. Its existing rollback was reconciled successfully; that attempt is
 not counted as worker-loss evidence. A separate subsequent run performed and
 passed the fault test. Private journals retain both attempts.
 
-The owner confirmed S90D Hub launch, directional navigation, app launch/return,
-and Samsung Home fallback worked. Physical lifecycle checks remain in progress;
-software readiness alone is not evidence of visible startup or navigation.
+The owner confirmed Hub launch, directional navigation, app launch/return, and
+Samsung Home fallback worked on both models. S90D also returned from standby
+with working Hub navigation. Authenticated post-standby checks verified agent
+readiness, loopback, disabled public shell, and no pending setup/SDK/native work.
+Restart and power-loss checks remain in progress; software readiness alone is
+not evidence of visible startup or navigation.
+
+An S90D paired network-remote Power hold entered standby without changing the
+boot ID. A separate wake command restored the reported on state and ready agent.
+This is remote standby/wake evidence, not a cold-restart pass. The deployed agent
+has no dedicated keypress, screenshot, or reboot endpoint; general command
+operations remain disabled by the public-shell policy.
+
+The owner subsequently reported working automatic Hub launch after a physical
+Power hold, but fresh authenticated status still showed the original boot ID.
+That observation confirms usable Hub return, not a verified cold restart.
