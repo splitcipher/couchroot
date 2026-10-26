@@ -130,7 +130,6 @@ function createNativeTasks({ agent, journal }) {
         null,
         value.id,
         null,
-        null,
         hooks
       );
     },
@@ -232,7 +231,6 @@ function createNativeTasks({ agent, journal }) {
         null,
         value.id,
         null,
-        null,
         hooks
       );
     },
@@ -258,7 +256,6 @@ function createNativeTasks({ agent, journal }) {
         () => agent.resumeNativeActivation(),
         null,
         value.migration_id,
-        null,
         null,
         hooks
       );

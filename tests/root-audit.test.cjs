@@ -121,9 +121,15 @@ test('archive retention limit rejects new events instead of dropping evidence', 
     audit.record(event(1));
     audit.record(event(2));
     assert.throws(() => audit.record(event(3)), /retention limit/);
-    assert.equal(audit.failed, true);
+    assert.equal(audit.failed, false);
     assert.equal(audit.archives, 1);
     assert.equal(audit.rows.length, 1);
+    const status = audit.status();
+    audit.retireArchives({caller_sha256: hash('operator'), expected_head_sha256: status.head_sha256,
+      expected_sequence: status.sequence, request_id: 'audit-retirement-0001', through_sequence: 1});
+    audit.record(event(3));
+    assert.equal(audit.sequence, 3);
+    assert.equal(new AuditLog(file).sequence, 3);
   }));
 
 test('audit export pages across archives and live events', () =>

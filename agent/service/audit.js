@@ -471,7 +471,9 @@ class AuditLog {
   rotate() {
     if (this.rows.length < this.maxEvents) return;
     if (this.archives >= this.maxArchives)
-      throw Error('Audit archive retention limit reached');
+      throw Object.assign(Error('Audit archive retention limit reached'), {
+        code: 'AUDIT_FULL',
+      });
     this.ensureArchiveDir();
     const bytes = Buffer.from(
       this.rows.map((row) => JSON.stringify(row) + '\n').join('')
@@ -545,7 +547,7 @@ class AuditLog {
       this.head = row.sha256;
       return row;
     } catch (error) {
-      this.fail(error);
+      if (error.code !== 'AUDIT_FULL') this.fail(error);
       throw error;
     }
   }
