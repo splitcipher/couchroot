@@ -17,6 +17,11 @@ def parser():
         command = commands.add_parser(name)
         command.add_argument("--device", required=True, choices=accepted_devices())
         command.add_argument(
+            "--agent",
+            type=Path,
+            help="Authenticated native-agent client.json; keeps Developer Mode on loopback",
+        )
+        command.add_argument(
             "--site",
             type=Path,
             help="Private site config; otherwise TV_SETUP_SITE or the standard location",
@@ -56,6 +61,8 @@ def main(argv=None):
     forwarded = [command, "--device", args.device]
     if args.site is not None:
         forwarded += ["--site", str(args.site.expanduser().resolve())]
+    if args.agent is not None:
+        forwarded += ["--agent", str(args.agent.expanduser().resolve())]
     if args.json:
         forwarded += ["--json"]
     if getattr(args, "yes", False):

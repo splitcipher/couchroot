@@ -159,3 +159,14 @@ test('native upgrade API journals before dispatch and rejects replay after lost 
  f.tasks.upgrade(request);await tick();await tick();assert.equal(f.tasks.status().state,'unknown');
  assert.throws(()=>f.tasks.upgrade(request));assert.equal(calls,1);assert.equal(f.journal.rows[0].state,'submitted');
 }));
+
+test('structured Hub operations are closed, journaled and never replayed',()=>fixture(async f=>{
+ const request={id:'hub-native-request-01',action:'snapshot',model:'qn90a',firmware:'T-NKM2AKUC-2310.0',architecture:'armv7l',boot_id:'00000000-0000-4000-8000-000000000001'};
+ f.agent.status=()=>({device:'qn90a',connected:true,worker_ready:true,selected_implementation:'native-prototype',admission_held:false});
+ let calls=0;f.agent.nativeHub=async value=>{calls++;assert.equal(value,request);assert.equal(f.journal.rows.at(-1).state,'submitted');return {snapshot:{device:'qn90a'}};};
+ for(const bad of [{...request,command:'id'},{...request,action:'exec'},{...request,model:'s90d'}])assert.throws(()=>f.tasks.hub(bad));
+ assert.equal(f.journal.rows.length,0);
+ assert.equal(f.tasks.hub(request).state,'submitted');await tick();await tick();
+ assert.equal(calls,1);assert.equal(f.tasks.status().kind,'native.hub-snapshot');assert.equal(f.tasks.status().state,'completed');
+ assert.throws(()=>f.tasks.hub(request),/already submitted/);assert.equal(calls,1);
+}));

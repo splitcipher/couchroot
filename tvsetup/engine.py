@@ -161,9 +161,12 @@ class Engine:
                         + " --retry-unchanged or rollback"
                     )
                 if a.kind in ("package", "uninstall"):
-                    self.driver.tv.sdk(
-                        'set -eu\n! ps -eo comm | grep -E "^(pkgcmd|pkgmgr|wrt-installer|wgt-installer)$"\n'
-                    )
+                    if hasattr(self.driver, "ensure_installer_idle"):
+                        self.driver.ensure_installer_idle()
+                    else:
+                        self.driver.tv.sdk(
+                            'set -eu\n! ps -eo comm | grep -E "^(pkgcmd|pkgmgr|wrt-installer|wgt-installer)$"\n'
+                        )
                 row["phase"] = "prepared"
                 row["retry_authorized"] = True
                 self.save()

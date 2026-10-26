@@ -10,6 +10,7 @@ const id = (v) =>
   /^[-a-zA-Z0-9]+$/.test(v);
 const digest = (v) =>
   typeof v === 'string' && v.length === 64 && /^[a-f0-9]+$/.test(v);
+const { validateRequest: validateHub } = require('./hub-deployment');
 function createNativeTasks({ agent, journal }) {
   let running = false,
     task = null;
@@ -127,6 +128,23 @@ function createNativeTasks({ agent, journal }) {
         () => agent.recoverNativeUpgrade(),
         null,
         value.id,
+        null,
+        null,
+        hooks
+      );
+    },
+    hub: (value, hooks) => {
+      try {
+        validateHub(value, agent.status().device);
+      } catch (_) {
+        check(false);
+      }
+      check(id(value.id) && typeof agent.nativeHub === 'function');
+      return launch(
+        'native.hub-' + value.action,
+        value,
+        () => agent.nativeHub(value),
+        null,
         null,
         null,
         hooks

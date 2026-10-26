@@ -36,6 +36,7 @@ from .telemetry import (
     legacy_action,
     service_ready,
 )
+from .hub_agent import HubAgentTransport
 
 
 def sql_value(value):
@@ -144,6 +145,14 @@ class Driver:
 
     def package_identity_ok(self, row):
         return managed_package_ok(row)
+
+    def ensure_installer_idle(self):
+        if isinstance(self.tv, HubAgentTransport):
+            self.tv.ensure_installer_idle()
+            return
+        self.tv.sdk(
+            'set -eu\n! ps -eo comm | grep -E "^(pkgcmd|pkgmgr|wrt-installer|wgt-installer)$"\n'
+        )
 
     def prepare(self, action):
         """Local builds and signature verification happen before any target mutation."""
@@ -269,6 +278,20 @@ class Driver:
         return None
 
     def backup(self, action, info, state):
+        if isinstance(self.tv, HubAgentTransport):
+            if action.kind != "package" or action.options["package"] != "MiniHub001":
+                raise Refused("Agent transport is limited to MiniHub001 deployment")
+            backup = self.tv.backup_package(action, info, self.folder.name)
+            output = backup["output"]
+            info["backup_evidence_sha256"] = sha(output.encode())
+            (self.folder / (action.id + "-backup.log")).write_text(output)
+            for key in (
+                "database_backup",
+                "installed_file_archive",
+                "backup_files",
+            ):
+                info[key] = backup[key]
+            return info
         where = self.remote + "/" + action.id + "-" + info.get("attempt", "first")
         script = f"test ! -L /opt/minimal-tv-setup\ntest ! -L {Q(self.remote)}\nmkdir -p {Q(self.remote)}\nchmod 700 /opt/minimal-tv-setup {Q(self.remote)}\ntest ! -e {Q(where)}\nmkdir -m 700 {Q(where)}\n"
         if action.kind in ("file", "cache", "pairing", "preferences"):
@@ -405,23 +428,39 @@ class Driver:
             path = Path(info["artifact"])
             if sha(path.read_bytes()) != info["sha256"]:
                 raise Refused("Prepared package changed")
-            verify_package(path, self.profile, action.options["package"])
+            verified_package = verify_package(
+                path, self.profile, action.options["package"]
+            )
             if action.options["package"] in ("MiniHubBoot", "MiniTelemetry"):
                 self.tv.sdk(managed_guard(self.profile))
             try:
-                output = run(
-                    [
-                        self.builder.cli,
-                        "install",
-                        "-s",
-                        self.profile["host"] + ":26101",
-                        "-n",
-                        path.name,
-                        "--",
-                        path.parent,
-                    ],
-                    timeout=120,
-                )
+                if isinstance(self.tv, HubAgentTransport):
+                    if action.options["package"] != "MiniHub001":
+                        raise Refused(
+                            "Agent transport is limited to MiniHub001 deployment"
+                        )
+                    _, target_version = verified_package
+                    output = self.tv.install_package(
+                        path,
+                        expected_version=action.options["previous_version"],
+                        target_version=target_version,
+                        before_files=action.before,
+                        after_files=action.after,
+                    )
+                else:
+                    output = run(
+                        [
+                            self.builder.cli,
+                            "install",
+                            "-s",
+                            self.profile["host"] + ":26101",
+                            "-n",
+                            path.name,
+                            "--",
+                            path.parent,
+                        ],
+                        timeout=120,
+                    )
             except Refused as error:
                 (self.folder / (action.id + "-install.log")).write_text(
                     getattr(error, "output", str(error))
@@ -549,8 +588,11 @@ class Driver:
             raise Refused(
                 "App uninstall needs Store/verified signed-package recovery; installed-file archives cannot undo it"
             )
-        for path, digest in info.get("backup_files", {}).items():
-            self.tv.root(hash_guard(path, digest))
+        if isinstance(self.tv, HubAgentTransport):
+            self.tv.verify_backup(action, info, self.folder.name)
+        else:
+            for path, digest in info.get("backup_files", {}).items():
+                self.tv.root(hash_guard(path, digest))
         if action.kind == "routes":
             self.tv.root(
                 f"printf %s {Q(route_sql(action, True))} | sqlite3 -bail -cmd '.timeout 2000' {CONTEXT_DB}\n"
@@ -770,19 +812,36 @@ class Driver:
         self.recovery_target(action, info)
         path = Path(info["forward_recovery"]["artifact"])
         try:
-            output = run(
-                [
-                    self.builder.cli,
-                    "install",
-                    "-s",
-                    self.profile["host"] + ":26101",
-                    "-n",
-                    path.name,
-                    "--",
-                    path.parent,
-                ],
-                timeout=120,
-            )
+            if isinstance(self.tv, HubAgentTransport):
+                if action.options["package"] != "MiniHub001":
+                    raise Refused("Agent transport is limited to MiniHub001 deployment")
+                _, expected_version = verify_package(
+                    Path(info["artifact"]), self.profile, action.options["package"]
+                )
+                _, target_version = verify_package(
+                    path, self.profile, action.options["package"]
+                )
+                output = self.tv.install_package(
+                    path,
+                    expected_version=expected_version,
+                    target_version=target_version,
+                    before_files=action.after,
+                    after_files=info["forward_recovery"]["files"],
+                )
+            else:
+                output = run(
+                    [
+                        self.builder.cli,
+                        "install",
+                        "-s",
+                        self.profile["host"] + ":26101",
+                        "-n",
+                        path.name,
+                        "--",
+                        path.parent,
+                    ],
+                    timeout=120,
+                )
         except Refused as error:
             (self.folder / (action.id + "-recovery-install.log")).write_text(
                 getattr(error, "output", str(error))
@@ -794,4 +853,3 @@ class Driver:
 
             # Recovery is an install too, so Samsung resets the same two flags.
             finalize_startup(self.tv)
-

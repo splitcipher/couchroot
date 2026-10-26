@@ -1,4 +1,4 @@
-const {test, before, after} = require('node:test');
+const {test, before, after, describe} = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -9,7 +9,7 @@ let server, browser, base;
 before(async()=>{
  server=http.createServer((req,res)=>{
   const name=req.url==='/'?'index.html':req.url.slice(1);
-  if(!/^[a-z.]+$/.test(name)){res.writeHead(404).end();return;}
+  if(!/^[a-z0-9.-]+$/.test(name)||!fs.existsSync(path.join(__dirname,'../web',name))){res.writeHead(404).end();return;}
   res.setHeader('Content-Type', name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'text/html');
   res.end(fs.readFileSync(path.join(__dirname,'../web',name)));
  }).listen(0,'127.0.0.1');
@@ -33,6 +33,16 @@ async function setup(options={}) {
 async function key(page,...keys){for(const k of keys)await page.keyboard.press(k);}
 async function focusText(page){return page.locator(':focus').textContent();}
 const ids=page=>page.locator('#favorites > button').evaluateAll(bs=>bs.map(b=>b.dataset.id));
+// browser.newPage() creates an isolated context, so independent cases can share
+// the browser and read-only server without sharing storage or in-page fixtures.
+describe('Hub browser behavior',{concurrency:4},()=>{
+test('unified runtime enables the idle adapter only on QN90A',async()=>{
+ const s=await setup();assert.equal(await s.evaluate(()=>typeof window.QN90AIdleState),'undefined');await s.close();
+ const q=await setup({model:'QN85QN90AAFXZA'});
+ await q.waitForFunction(()=>window.QN90AIdleState||window.QN90AIdleError);
+ assert.equal(await q.evaluate(()=>window.QN90AIdleError),undefined);
+ assert.equal(await q.evaluate(()=>typeof window.QN90AIdleState),'object');await q.close();
+});
 test('saved shortcuts and remote focus work before initial catalog discovery; foreground starts it once',async()=>{
  const p=await setup({startupUnfocused:true});
  assert.equal((await ids(p)).length,2);assert.equal(await p.evaluate(()=>bootDiscoveries),0);
@@ -93,6 +103,7 @@ test('older TV CSS keeps readable logos, separated controls and full-screen util
 test('remote add, order save/cancel, restart persistence, remove, empty Home and fallback',async()=>{
  const p=await setup();const errors=[];p.on('pageerror',e=>errors.push(e.message));
  assert.equal((await ids(p)).length,2);
+ assert.match(await p.locator('#home-hint').textContent(),/Open/);
  await key(p,'ArrowDown','Enter');assert.equal(await focusText(p),'Add apps');
  await key(p,'Enter');await p.waitForTimeout(80);assert.match(await focusText(p),/App 00/);
  await key(p,'Enter');assert.match(await p.locator('#editor-status').textContent(),/added/);
@@ -110,12 +121,14 @@ test('remote add, order save/cancel, restart persistence, remove, empty Home and
  await p.reload();await p.waitForTimeout(80);assert.equal((await ids(p)).length,0);
  // Empty Home offers Add apps first; Back returns to the hub and Samsung Home stays reachable.
  assert.equal(await p.locator(':focus').getAttribute('id'),'empty-add');
+ assert.match(await p.locator('#home-hint').textContent(),/Add apps/);
  await key(p,'Enter');await p.waitForTimeout(80);assert.equal(await p.locator('#editor-title').textContent(),'Add apps');
  await key(p,'Escape','Escape');assert.equal(await p.locator(':focus').getAttribute('id'),'edit-apps');
+ assert.match(await p.locator('#home-hint').textContent(),/Edit/);
  await key(p,'ArrowRight','Enter');assert.equal((await p.evaluate(()=>launches)).at(-1),'com.samsung.tv.csfs');
  assert.deepEqual(errors,[]);await p.close();
 });
-test('picker scroll, unavailable app, icon fallback, launch/storage/discovery failure and focus trap',async()=>{
+test('picker scroll, unavailable app recovery, icon fallback, storage/discovery failure and focus trap',async()=>{
  const p=await setup();
  await p.locator('#edit-apps').click();await key(p,'Enter');await p.waitForTimeout(80);
  for(let i=0;i<12;i++)await key(p,'ArrowDown');
@@ -123,12 +136,16 @@ test('picker scroll, unavailable app, icon fallback, launch/storage/discovery fa
  const rect=await p.locator(':focus').boundingBox();assert.ok(rect.y>=0&&rect.y+rect.height<=1080);
  await key(p,'Escape','Escape');
  await p.evaluate(()=>{window.testApps=[];window.launchFail=true;});
- await p.locator('#edit-apps').click();await p.waitForTimeout(80);await key(p,'Escape','ArrowUp','Enter');
- assert.match(await p.locator('#launch-error-title').textContent(),/Could not open/);assert.equal(await p.locator('.unavailable').count(),2);await key(p,'Escape');
- await p.locator('#edit-apps').click();await key(p,'ArrowDown','Enter','ArrowRight');
+ await p.locator('#edit-apps').click();await p.waitForTimeout(80);await key(p,'Escape','ArrowUp');
+ assert.equal(await p.locator('.unavailable').count(),2);assert.match(await p.locator('#home-hint').textContent(),/Edit/);
+ await key(p,'Enter');assert.equal(await p.locator('#editor').getAttribute('data-mode'),'options');
+ assert.match(await focusText(p),/Remove from Home/);assert.equal(await p.locator('#launch-error-dialog').isVisible(),false);
+ assert.match(await p.locator('#preview-detail').textContent(),/no longer installed/);
+ assert.deepEqual(await p.evaluate(()=>launches),[]);await key(p,'Escape');
+ await p.locator('#edit-apps').click();await key(p,'ArrowDown','Enter');
  await p.evaluate(()=>Storage.prototype.setItem=function(){throw Error('QuotaExceeded');});await key(p,'Enter');
  assert.match(await p.locator('#editor-status').textContent(),/Could not save/);await key(p,'Escape','Escape');assert.equal((await ids(p)).length,2);
- await key(p,'Escape','Escape');assert.equal(await p.locator('#favorites').isVisible(),true);assert.deepEqual(await p.evaluate(()=>launches),['kIciSQlYEM.plex']);
+ await key(p,'Escape','Escape');assert.equal(await p.locator('#favorites').isVisible(),true);assert.deepEqual(await p.evaluate(()=>launches),[]);
  await p.close();
  const denied=await setup({discoveryFail:true});await denied.locator('#edit-apps').click();await key(denied,'Enter');await denied.waitForTimeout(80);assert.match(await denied.locator('#editor-status').textContent(),/Could not list/);assert.equal(await denied.locator('#editor-list button').count(),0);await denied.close();
 });
@@ -503,4 +520,5 @@ test('a telemetry save from an earlier visit cannot affect a new pending save',a
    assert.equal(await p.locator('#settings-dialog').isVisible(),true);
   } finally {await p.close();}
  }
+});
 });

@@ -137,6 +137,17 @@
       key.textContent = pair[0]; item.appendChild(key); item.appendChild(document.createTextNode(pair[1])); target.appendChild(item);
     });
   }
+  function updateHomeHint(target) {
+    var tile = grid.contains(target), action = 'Select';
+    if (target === emptyAdd) { action = 'Add apps'; }
+    else if (tile) { action = target.classList.contains('unavailable') ? 'Edit' : 'Open'; }
+    else if (target === edit) { action = 'Edit'; }
+    else if (target === home || target === settings) { action = 'Open'; }
+    else if (target === undoRemove) { action = 'Undo'; }
+    var help = [['↑ ↓ ← →', 'Choose'], ['OK', action]];
+    if (holdToEdit && tile && !target.classList.contains('unavailable')) { help.push(['Hold OK', 'Edit']); }
+    keys(document.getElementById('home-hint'), help);
+  }
   function note(text) {
     var p = document.createElement('p'); p.className = 'list-note'; p.textContent = text; list.appendChild(p);
   }
@@ -306,12 +317,18 @@
       apps.forEach(function (saved) {
       var installed = find(saved.id), app = installed || saved, b;
       b = appTile(app);
-      b.dataset.id = saved.id; b.setAttribute('aria-label', (forMove ? 'Move ' : 'Open ') + app.name);
-      if (discovered && !installed) {
-        b.classList.add('unavailable'); var label = document.createElement('span'); label.className = 'unavailable-label'; label.textContent = 'Unavailable · Edit apps to remove'; b.appendChild(label);
+      b.dataset.id = saved.id;
+      var unavailable = discovered && !installed;
+      b.setAttribute('aria-label', forMove ? 'Move ' + app.name : unavailable ? app.name + ' unavailable. Edit shortcut' : 'Open ' + app.name);
+      if (unavailable) {
+        b.classList.add('unavailable'); var label = document.createElement('span'); label.className = 'unavailable-label'; label.textContent = 'Unavailable · OK to edit'; b.appendChild(label);
       }
       b.addEventListener('focus', function () { if (mode === 'home') { rememberSelection(saved.id); } });
-      b.addEventListener('click', function () { if (mode === 'move') { if (saved.id === chosen) { finishMove(); } } else { launch(find(saved.id) || saved); } }); grid.appendChild(b);
+      b.addEventListener('click', function () {
+        if (mode === 'move') { if (saved.id === chosen) { finishMove(); } }
+        else if (unavailable) { chosen = saved.id; renderOptions('home'); }
+        else { launch(find(saved.id) || saved); }
+      }); grid.appendChild(b);
       });
     }
     var tiles = Array.prototype.slice.call(grid.children);
@@ -323,7 +340,6 @@
     undoRemove.hidden = !removedShortcut;
     rows.push(removedShortcut ? [edit, home, settings, undoRemove] : [edit, home, settings]);
     menu.hidden = !!forMove; moveBanner.hidden = !forMove; moveControls.hidden = !forMove;
-    keys(document.getElementById('home-hint'), holdToEdit ? [['↑ ↓ ← →', 'Choose'], ['OK', 'Open'], ['Hold OK', 'Edit']] : [['↑ ↓ ← →', 'Choose'], ['OK', 'Open']]);
     grid.hidden = !tiles.length; document.getElementById('empty-home').hidden = !!tiles.length;
     var selected = tiles.filter(function (b) { return b.dataset.id === target; })[0];
     if (forMove) {
@@ -334,6 +350,7 @@
       updateMovePosition(); setNav([[selected], [moveCancel, moveSave]], selected);
     } else {
       setNav(rows, target === 'edit' ? edit : target === 'settings' ? settings : target === 'home' ? home : target === 'undo' && removedShortcut ? undoRemove : selected);
+      updateHomeHint(document.activeElement);
     }
     wakeMenu(); updateClock();
   }
@@ -415,8 +432,9 @@
     cancelHold(); optionsOrigin = origin || 'edit';
     var app = favorites.filter(function (a) { return a.id === chosen; })[0];
     if (!app) { renderEdit(); return; }
+    var unavailable = discovered && !find(app.id);
     mode = 'options'; editorFrame(app.name, [['↑ ↓', 'Choose'], ['OK', 'Select'], ['Back', optionsOrigin === 'home' ? 'Home' : 'Edit apps']]);
-    previewApp(app, 'Pick a new position with the arrows, then press OK to save.');
+    previewApp(app, unavailable ? 'This app is no longer installed. Remove its shortcut, or keep it while you check the TV.' : 'Pick a new position with the arrows, then press OK to save.');
     var move = row('↕', 'Move', 'Change its place on Home', function () { moving = favorites.slice(); moveIndex = favorites.findIndex(function (a) { return a.id === chosen; }); renderMove(); });
     var remove = row('−', 'Remove from Home', 'The app stays installed', function () {
       var index = favorites.findIndex(function (a) { return a.id === chosen; });
@@ -426,10 +444,10 @@
     });
     var cancel = row('←', 'Back', '', returnFromOptions);
     remove.classList.add('danger');
-    [[move, 'Pick a new position with the arrows, then press OK to save.'], [remove, 'Removing this shortcut keeps the app installed. Add it again any time.'], [cancel, 'Return to your shortcuts without changes.']].forEach(function (item) {
+    [[move, 'Pick a new position with the arrows, then press OK to save.'], [remove, unavailable ? 'This app is no longer installed. Remove its shortcut, or keep it while you check the TV.' : 'Removing this shortcut keeps the app installed. Add it again any time.'], [cancel, 'Return to your shortcuts without changes.']].forEach(function (item) {
       item[0].addEventListener('focus', function () { document.getElementById('preview-detail').textContent = item[1]; }); list.appendChild(item[0]);
     });
-    setNav([[move], [remove], [cancel]]);
+    setNav([[move], [remove], [cancel]], unavailable ? remove : move);
   }
   function renderMove() {
     renderHome(chosen, true); message('');
@@ -585,7 +603,10 @@
   function activate(b) {
     b.classList.add('pressed'); setTimeout(function () { b.classList.remove('pressed'); }, 120); feedback.play('SELECT'); b.click();
   }
-  document.addEventListener('focusin', function () { if (heldButton && heldButton !== document.activeElement) { cancelHold(); } });
+  document.addEventListener('focusin', function () {
+    if (mode === 'home') { updateHomeHint(document.activeElement); }
+    if (heldButton && heldButton !== document.activeElement) { cancelHold(); }
+  });
   window.addEventListener('blur', cancelHold);
   edit.addEventListener('click', openEditor);
   emptyAdd.addEventListener('click', openPicker);

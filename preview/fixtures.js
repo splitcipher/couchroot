@@ -42,6 +42,12 @@
       };
     }
     window.tizen = {
+      systeminfo: {
+        getPropertyValue: function (name, ok) {
+          if (name !== 'BUILD') throw new Error('Unexpected system information request');
+          ok({ model: options.model || 'QN55S90DAFXZA' });
+        }
+      },
       application: {
         getAppsInfo: function (ok, fail) {
           setTimeout(function () { window.discoveryFail ? fail({ name: 'SecurityError' }) : ok(window.testApps); }, options.discoveryDelay || 20);

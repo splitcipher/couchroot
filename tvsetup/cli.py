@@ -22,6 +22,7 @@ from .config import COMPONENTS, LAUNCHER_COMPONENTS, profile, resolve, selected
 from .engine import Engine, pending, run_id
 from .nas import NAS
 from .operations import Driver
+from .hub_agent import HubAgentTransport
 from .planner import plan, order_actions, Action
 from .transport import Transport
 from .site import load_site, configured_profile, binding
@@ -43,6 +44,11 @@ def parser():
             help="Private connection/trust config; defaults to TV_SETUP_SITE or ~/.config/samsung-tv-hub/site.json",
         )
         c.add_argument("--device", choices=accepted_devices(), required=True)
+        c.add_argument(
+            "--agent",
+            type=Path,
+            help="UI-only: authenticated native-agent enrollment client.json for loopback deployment",
+        )
         c.add_argument(
             "--json",
             action="store_true",
@@ -326,7 +332,9 @@ def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
 def activate(driver, doc, path):
     doc["activation"] = "requesting"
     atomic_json(path, doc)
-    if (
+    if doc.get("scope") == "ui" and isinstance(driver.tv, HubAgentTransport):
+        driver.tv.launch_hub()
+    elif (
         doc.get("scope") == "ui"
         or driver.profile["id"] == "qn90a"
         or not (set(selected(driver.choices)) & {"startup", "splash", "screensaver"})
@@ -336,7 +344,7 @@ def activate(driver, doc, path):
         )
     else:
         driver.tv.root("systemctl restart AT-HUB.service\n", namespace=True)
-    if doc.get("scope") == "ui":
+    if doc.get("scope") == "ui" and not isinstance(driver.tv, HubAgentTransport):
         if (
             driver.tv.snapshot()["settings"].get(
                 "memory/appfw/current_fullscreen_appid"
@@ -417,6 +425,8 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
     try:
         if ui_only and launcher_only:
             raise Refused("Conflicting setup scopes")
+        if getattr(args, "agent", None) is not None and not ui_only:
+            raise Refused("--agent is available only for deploy-ui Hub updates")
         site = load_site(args.site)
         p = configured_profile(args.device, site)
         target_binding = binding(site, args.device)
@@ -474,6 +484,13 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         "Run destination/trust differs or predates site binding; recover using its original checkout and configuration"
                     )
                 choices = resolve(args.device, doc["choices"])
+                transport_kind = "agent" if args.agent else "sdb"
+                if doc.get("transport", "sdb") != transport_kind:
+                    raise Refused(
+                        "This run requires its original "
+                        + doc.get("transport", "sdb")
+                        + " transport; do not switch deployment channels during recovery"
+                    )
                 local_only = (
                     args.command == "apply"
                     and doc.get("phase") in ("configuration-applied", "finalizing")
@@ -491,7 +508,15 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         for row in doc.get("actions", [])
                     )
                 )
-                tv = None if local_only else Transport(p, folder / "evidence")
+                tv = (
+                    None
+                    if local_only
+                    else (
+                        HubAgentTransport(p, folder / "evidence", args.agent)
+                        if args.agent
+                        else Transport(p, folder / "evidence")
+                    )
+                )
                 nas = NAS(folder, site.get("nas"))
                 if tv is not None:
                     stack.callback(tv.close)
@@ -599,7 +624,11 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 if args.command == "apply"
                 else STATE / "inspections" / identifier
             )
-            tv = Transport(p, folder / "evidence")
+            tv = (
+                HubAgentTransport(p, folder / "evidence", args.agent)
+                if args.agent
+                else Transport(p, folder / "evidence")
+            )
             nas = NAS(folder, site.get("nas"))
             stack.callback(tv.close)
             state = tv.snapshot(
@@ -723,6 +752,8 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 scope="ui" if ui_only else "launcher-web" if launcher_only else "setup",
             )
             engine.prepare(proposal, state)
+            engine.doc["transport"] = "agent" if args.agent else "sdb"
+            engine.save()
             proposal.actions = [
                 Action(**row["action"]) for row in engine.doc["actions"]
             ]

@@ -44,6 +44,28 @@ class UIDeployTests(unittest.TestCase):
             setup.assert_called_once_with(['rollback', '--device', 'qn90a', '--yes', '--non-interactive', '--run', 'saved'], ui_only=True)
             run.assert_not_called()
 
+    def test_agent_enrollment_is_forwarded_for_apply_and_recovery(self):
+        for arguments, expected in (
+            (
+                ['apply', '--device', 'qn90a', '--agent', 'client.json', '--yes'],
+                ['apply', '--device', 'qn90a', '--yes', '--non-interactive'],
+            ),
+            (
+                ['rollback', '--device', 'qn90a', '--agent', 'client.json', '--run', 'saved', '--yes'],
+                ['rollback', '--device', 'qn90a', '--yes', '--non-interactive', '--run', 'saved'],
+            ),
+        ):
+            with self.subTest(arguments=arguments), patch.object(ui_deploy, 'setup_main', return_value=0) as setup, patch.object(ui_deploy.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+                self.assertEqual(ui_deploy.main(arguments), 0)
+                forwarded = setup.call_args.args[0]
+                agent = ['--agent', str(Path('client.json').resolve())]
+                self.assertEqual(forwarded, expected[:3] + agent + expected[3:])
+                self.assertEqual(setup.call_args.kwargs, {'ui_only': True})
+
+    def test_agent_scope_is_rejected_for_full_setup(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(['plan', '--device', 's90d', '--agent', 'client.json']), 1)
+
     def test_scope_rejects_other_components_packages_and_artifact_overrides(self):
         choices = resolve('s90d', overrides={'components': ['hub']})
         cli.ui_scope(choices, [Action('hub', 'hub', 'package', None, {}, {'package': 'MiniHub001'})])
@@ -63,6 +85,16 @@ class UIDeployTests(unittest.TestCase):
                 tv.snapshot.return_value = {'settings': {}}
                 with self.assertRaisesRegex(Refused, 'foreground not confirmed'):
                     cli.activate(driver, {'scope': 'ui'}, Path(tmp)/'journal.json')
+
+    def test_ui_agent_launch_uses_structured_operation_without_sdb(self):
+        from tvsetup.hub_agent import HubAgentTransport
+        with tempfile.TemporaryDirectory() as tmp:
+            tv = object.__new__(HubAgentTransport)
+            tv.launch_hub = Mock(return_value={'foreground': 'MiniHub001.Hub'})
+            tv.snapshot = Mock(side_effect=AssertionError('structured launch already checked foreground'))
+            driver = SimpleNamespace(profile=profile('qn90a'), tv=tv)
+            cli.activate(driver, {'scope': 'ui'}, Path(tmp)/'journal.json')
+            tv.launch_hub.assert_called_once_with()
 
     def test_full_setup_run_is_rejected_before_recovery_transport(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, 'STATE', Path(tmp)), patch.object(cli, 'load_site', return_value={}), patch.object(cli, 'configured_profile', return_value=profile('s90d')), patch.object(cli, 'binding', return_value='same'), patch.object(cli, 'Transport') as transport, contextlib.redirect_stderr(io.StringIO()):

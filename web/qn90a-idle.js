@@ -1,4 +1,4 @@
-/* Included only by sign.py --profile MinimalHubQN90A. No native timeout setter. */
+/* Unified package: exact runtime identity gates this QN90A-only behavior. */
 (function (root) {
   'use strict';
   function install(doc, platform, clock) {
@@ -40,9 +40,16 @@
   }
   if (typeof module !== 'undefined') { module.exports = install; }
   if (root.document && root.tizen && root.tizen.application) {
-    root.QN90AIdleState = install(root.document, root.tizen, {
-      now: function () { return root.performance.now(); },
-      setTimeout: root.setTimeout.bind(root), clearTimeout: root.clearTimeout.bind(root)
-    });
+    if (root.HubDevice) {
+      root.HubDevice.identify(root.tizen, function (id) {
+        if (id !== 'qn90a') { return; }
+        root.QN90AIdleState = install(root.document, root.tizen, {
+          now: function () { return root.performance.now(); },
+          setTimeout: root.setTimeout.bind(root), clearTimeout: root.clearTimeout.bind(root)
+        });
+      }, function (error) { root.QN90AIdleError = error.message; });
+    } else {
+      root.QN90AIdleError = 'TV model identification is unavailable.';
+    }
   }
 }(typeof window !== 'undefined' ? window : globalThis));

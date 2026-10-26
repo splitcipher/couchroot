@@ -10,8 +10,11 @@
   <script src="presentation.js" defer></script>
   <script src="model.js" defer></script>
   <script src="feedback.js" defer></script>
+  <script src="device.js" defer></script>
   <script src="telemetry.js" defer></script>
   <script src="hub.js" defer></script>
+  <script src="telemetry-service.js" defer></script>
+  <script src="qn90a-idle.js" defer></script>
 </head>
 <body>
   <div class="ambient" aria-hidden="true"><div class="orbital orbital-one"></div><div class="orbital orbital-two"></div><div class="orbital orbital-three"></div></div>
@@ -88,7 +91,7 @@
       <button id="telemetry-enabled" class="setting-row" aria-pressed="false"><span class="setting-label">Monitoring</span><span id="telemetry-value" class="setting-value">Off</span></button>
       <label for="telemetry-endpoint">Receiver URL</label>
       <input id="telemetry-endpoint" type="url" maxlength="512" autocomplete="off" spellcheck="false" aria-describedby="telemetry-detail">
-      <p id="telemetry-detail">Use the paired receiver’s HTTPS address, ending in /v1/s90d. A different server needs pairing first.</p>
+      <p id="telemetry-detail">Use this TV’s paired HTTPS receiver address. A different server needs pairing first.</p>
       <p id="telemetry-status" class="status-line" role="status" aria-live="polite"></p>
       <div class="dialog-actions"><button id="telemetry-cancel">Cancel</button><button id="telemetry-save">Save</button></div>
       <div class="hint"><span><kbd>Back</kbd>Close without saving</span></div>

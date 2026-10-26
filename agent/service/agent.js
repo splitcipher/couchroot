@@ -20,6 +20,7 @@ const {
   runUpgrade,
 } = require('./native-upgrade');
 const { recoveryPlan, recoverUpgrade } = require('./native-upgrade-recovery');
+const hubDeployment = require('./hub-deployment');
 const { inventoryRestart } = require('./restart-inventory');
 const { startupCandidate, startSelectedNative } = require('./native-startup');
 const { loadAcquisition, stageAcquisition } = require('./service-acquisition');
@@ -176,6 +177,7 @@ function createAgent(config, options = {}) {
       worker_ready: workerReady && runtimeAllowed(selected) && !restartHeld(),
       worker_id: workerStatus && workerStatus.worker_id,
       capabilities: workerStatus ? workerStatus.capabilities : [],
+      hub_deployment: { schema: 1, package: 'MiniHub001' },
       last_root_acquired_at: lastAcquired,
       device: config.device,
       enabled: running,
@@ -873,6 +875,36 @@ function createAgent(config, options = {}) {
     start();
     return { phase: 'recovering', status_url: '/v1/status' };
   }
+  async function nativeHub(request) {
+    firmware(config);
+    hubDeployment.validateRequest(request, config.device);
+    if (request.firmware !== config.firmware)
+      throw Object.assign(Error('Hub administration firmware changed'), {
+        outcome: 'rejected',
+      });
+    const current = status();
+    if (
+      inFlight.size ||
+      !current.connected ||
+      !current.worker_ready ||
+      current.admission_held ||
+      current.selected_implementation !== 'native-prototype' ||
+      current.boot_id !== request.boot_id ||
+      !identity ||
+      identity.uid !== 0
+    )
+      throw Object.assign(Error('Ready native loopback worker required'), {
+        outcome: 'rejected',
+      });
+    return submit((owner) =>
+      hubDeployment.run({
+        request,
+        firmware: config.firmware,
+        bootId: current.boot_id,
+        execute: (command, timeout) => owner.execute(command, timeout),
+      })
+    );
+  }
   const api = {
     status,
     start,
@@ -881,6 +913,7 @@ function createAgent(config, options = {}) {
     upgradeReview,
     upgradeNative,
     recoverNativeUpgrade,
+    nativeHub,
     operation: (value, data) => submit((owner) => owner.operation(value, data)),
     execute: (command, timeout) =>
       submit((owner) => owner.execute(command, timeout)),

@@ -145,8 +145,8 @@ class Plan:
         return result
 
 
-def hub_sources(device, *, device_id=None):
-    """Exact Hub inputs; None preserves the unconfigured native WebView source."""
+def hub_sources(device):
+    """One unified TV package; None preserves the native WebView variant."""
     names = (
         "index.html",
         "style.css",
@@ -154,26 +154,22 @@ def hub_sources(device, *, device_id=None):
         "presentation.js",
         "model.js",
         "feedback.js",
+        "device.js",
         "telemetry.js",
         "hub.js",
+        "telemetry-service.js",
+        "qn90a-idle.js",
         "icon.png",
         "config.xml",
     )
     result = {name: (REPO / "web" / name).read_bytes() for name in names}
     if device is None:
+        for name in ("device.js", "telemetry-service.js", "qn90a-idle.js"):
+            result["index.html"] = result["index.html"].replace(
+                b'  <script src="' + name.encode() + b'" defer></script>\n', b""
+            )
+            del result[name]
         return result
-    result["telemetry.js"] = (
-        "window.HUB_DEVICE_ID = " + json.dumps(device_id or device) + ";\n"
-    ).encode() + result["telemetry.js"]
-    result["index.html"] = result["index.html"].replace(
-        b"</head>", b'  <script src="telemetry-service.js" defer></script>\n</head>'
-    )
-    result["telemetry-service.js"] = (REPO / "web/telemetry-service.js").read_bytes()
-    if device == "qn90a":
-        result["index.html"] = result["index.html"].replace(
-            b"</head>", b'  <script src="qn90a-idle.js" defer></script>\n</head>'
-        )
-        result["qn90a-idle.js"] = (REPO / "web/qn90a-idle.js").read_bytes()
     return result
 
 

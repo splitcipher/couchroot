@@ -99,6 +99,14 @@ test('broad public command paths are opt-in and never reach the worker by defaul
  assert.deepEqual(f.calls,[]);assert.deepEqual(f.journal.rows,[]);
 },false));
 
+test('structured Hub inspection remains available with public shell disabled',()=>fixture(async f=>{
+ const body={id:'hub-public-off-0001',action:'snapshot',model:'qn90a',firmware:'T-NKM2AKUC-2310.0',architecture:'armv7l',boot_id:'00000000-0000-4000-8000-000000000001'};
+ const result=await f.request('/v1/native/hub',null,{body});assert.equal(result.status,202);
+ await new Promise(resolve=>setImmediate(resolve));await new Promise(resolve=>setImmediate(resolve));
+ const status=await f.request('/v1/native/status',null,{method:'GET'});assert.equal(JSON.parse(status.body).operation.state,'completed');
+ assert.equal(f.journal.rows.at(-1).state,'completed');
+ assert.ok(!f.calls.includes('worker'),'the generic worker operation path is not used');
+},false));
 
 test('closed operation schemas reject unknown fields and malformed values before dispatch',()=>fixture(async f=>{
  const invalid=[
