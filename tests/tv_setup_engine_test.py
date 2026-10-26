@@ -61,12 +61,15 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(Refused):self.e.rollback()
         self.assertEqual(self.d.state['files']['/test'],sha(b'unrelated'))
 
-    def test_source_change_refuses_partial_resume(self):
+    def test_source_change_does_not_block_resume_or_rollback(self):
         self.d.fail='after'
         with self.assertRaises(Refused):self.e.start(self.plan,self.d.snapshot())
         self.e.reconcile()
         with patch('tvsetup.engine.source_revision',return_value='changed'):
-            with self.assertRaisesRegex(Refused,'Source changed'):self.e.apply()
+            self.e.apply()
+            self.e.rollback()
+        self.assertEqual(self.d.executions,1)
+        self.assertIsNone(self.d.state['files']['/test'])
 
     def test_preparation_failure_never_touches_target(self):
         with patch.object(self.d,'prepare',side_effect=Refused('certificate mismatch')):
