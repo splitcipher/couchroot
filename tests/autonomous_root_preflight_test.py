@@ -166,29 +166,11 @@ class UpdatePreflightTests(unittest.TestCase):
         with (
             patch.object(trial, "lock"),
             patch.object(trial, "pending", return_value=[]),
+            patch("tvsetup.coordinator_start.credentials", return_value={}),
         ):
             with self.assertRaisesRegex(AssertionError, "device accessed"):
                 self.update()
         self.transport.assert_called_once()
-
-
-class UpdateRecoveryTests(unittest.TestCase):
-    def test_apply_or_verify_failure_uses_enrolled_recovery(self):
-        engine=Mock()
-        engine.folder=Path('/private/run')
-        engine.apply.side_effect=Refused('readback failed')
-        with self.assertRaisesRegex(Refused,'recovery was restored and verified'):
-            trial.apply_with_recovery(engine)
-        engine.rollback.assert_called_once_with()
-
-    def test_failed_recovery_leaves_a_clear_pending_run_error(self):
-        engine=Mock()
-        engine.folder=Path('/private/run')
-        engine.apply.side_effect=Refused('readback failed')
-        engine.rollback.side_effect=Refused('recovery readback failed')
-        with self.assertRaisesRegex(Refused,'do not start another apply'):
-            trial.apply_with_recovery(engine)
-        engine.rollback.assert_called_once_with()
 
 
 if __name__ == "__main__":

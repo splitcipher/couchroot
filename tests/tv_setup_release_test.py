@@ -194,6 +194,29 @@ class CLITests(unittest.TestCase):
             code,out,err=self.invoke('apply','--device','qn90a','--resume',e.folder.name,'--yes','--json')
         self.assertEqual(code,0,err);self.assertEqual(json.loads(out)['phase'],'complete')
 
+    def test_updated_agent_resume_cannot_skip_coordinator_readiness(self):
+        e = self.pending_local_run()
+        e.doc.update(scope='autonomous-root-pilot', local_before=None,
+                     pilot={'status':'disabled-update', 'files':[]}, coordinator={'verified':False})
+        e.save()
+        from unittest.mock import Mock
+        with patch('tvsetup.autonomous_root_trial.PilotTransport', return_value=Mock()) as transport, \
+             patch('tvsetup.coordinator_start.finish', side_effect=Refused('coordinator unverified')) as finish:
+            code,out,err=self.invoke('apply','--device','qn90a','--resume',e.folder.name,'--yes','--json')
+        self.assertEqual(code,1)
+        self.assertIn('coordinator unverified',err)
+        transport.assert_called_once()
+        finish.assert_called_once()
+        self.assertEqual(read_json(e.path)['phase'],'configuration-applied')
+        def ready(engine):
+            engine.doc['coordinator']['verified'] = True
+            engine.save()
+        with patch('tvsetup.autonomous_root_trial.PilotTransport', return_value=Mock()), \
+             patch('tvsetup.coordinator_start.finish', side_effect=ready):
+            code,out,err=self.invoke('apply','--device','qn90a','--resume',e.folder.name,'--yes','--json')
+        self.assertEqual(code,0,err)
+        self.assertEqual(read_json(e.path)['phase'],'complete')
+
     def test_new_apply_is_blocked_before_privileged_inspection_when_finalization_is_pending(self):
         e=self.pending_local_run()
         with patch('tvsetup.cli.Transport',side_effect=AssertionError('contacted TV')):

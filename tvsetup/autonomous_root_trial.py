@@ -127,20 +127,7 @@ def review_update(device, artifact, previous, site):
 
 def apply_with_recovery(engine):
     """Apply once; on any apply/readback failure, restore the enrolled inverse."""
-    try:
-        engine.apply()
-    except BaseException as apply_error:
-        try:
-            engine.rollback()
-        except BaseException as rollback_error:
-            raise Refused(
-                "Agent apply and automatic recovery both need inspection; "
-                "do not start another apply. Private run: " + str(engine.folder)
-            ) from rollback_error
-        raise Refused(
-            "Agent apply/verify failed; the enrolled recovery was restored and "
-            "verified. Inspect the private run before retrying: " + str(engine.folder)
-        ) from apply_error
+    return engine.apply_with_recovery()
 
 
 class PilotTransport(Transport):
@@ -383,6 +370,9 @@ def update(
         if digest != item["package_sha256"]:
             raise Refused("Signed package changed")
     disabled_baseline(credentials, credential_manifest)
+    from . import coordinator_start
+
+    client = coordinator_start.credentials(credentials, profile)
     current, old_version = verify_package(Path(old["package"]), profile, PACKAGE)
     desired, new_version = verify_package(Path(new["package"]), profile, PACKAGE)
     if tuple(map(int, new_version.split("."))) <= tuple(
@@ -409,6 +399,8 @@ def update(
                 raise Refused(
                     "Provisioning must be restored to disabled baseline before update"
                 )
+        coordinator = coordinator_start.capture(tv, client, device)
+        coordinator["version"] = new_version
         a = Action(
             "001-root-update",
             "autonomous-root",
@@ -459,6 +451,7 @@ def update(
             inventory_review=review,
             root_acquisition=tv.root_acquisition,
         )
+        engine.doc["coordinator"] = coordinator
         engine.save()
         print(
             json.dumps(
@@ -470,11 +463,13 @@ def update(
                     version=new_version,
                     recovery_package=str(recovery),
                     startup_finalize="enable app_onboot and app_autorestart, then read back",
+                    coordinator_start="wait for the old host to exit; start once and verify disabled HTTPS readiness",
                 ),
                 indent=2,
             )
         )
         apply_with_recovery(engine)
+        coordinator_start.finish(engine)
         engine.finalize()
         return dict(run=identity, phase=engine.doc["phase"], device=device)
 

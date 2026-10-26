@@ -542,11 +542,20 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         for row in doc.get("actions", [])
                     )
                 )
+                managed_update = (
+                    doc.get("scope") == "autonomous-root-pilot"
+                    and doc.get("coordinator") is not None
+                )
+                if managed_update:
+                    local_only = False
+                    from .autonomous_root_trial import PilotTransport, PilotDriver
                 tv = (
                     None
                     if local_only
                     else (
-                        HubAgentTransport(p, folder / "evidence", args.agent)
+                        PilotTransport(p, folder / "evidence", doc["pilot"]["files"])
+                        if managed_update
+                        else HubAgentTransport(p, folder / "evidence", args.agent)
                         if args.agent
                         else Transport(p, folder / "evidence")
                     )
@@ -555,6 +564,8 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 if tv is not None:
                     stack.callback(tv.close)
                 driver = None if local_only else Driver(tv, p, choices, folder, nas)
+                if managed_update:
+                    driver = PilotDriver(tv, p, choices, folder, nas)
                 engine = Engine(
                     driver,
                     folder,
@@ -605,7 +616,14 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         )
                     return 3 if manual else 0
                 engine.reconcile(args.retry_unchanged)
-                engine.apply()
+                if ui_only or managed_update:
+                    engine.apply_with_recovery()
+                else:
+                    engine.apply()
+                if managed_update:
+                    from .coordinator_start import finish
+
+                    finish(engine)
                 engine.finalize()
                 print(
                     json.dumps(dict(run=identity, phase=engine.doc["phase"]))
@@ -824,7 +842,10 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 engine.doc["phase"] = "cancelled"
                 engine.save()
                 raise
-            engine.apply()
+            if ui_only:
+                engine.apply_with_recovery()
+            else:
+                engine.apply()
             engine.finalize()
             if args.activate:
                 try:

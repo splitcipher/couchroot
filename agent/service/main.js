@@ -34,6 +34,8 @@ function start() {
   const originalStatus = agent.status;
   agent.status = () =>
     Object.assign(originalStatus(), {
+      package_version: packageVersion,
+      coordinator_pid: process.pid,
       boot_launcher: boot.status(),
       mqtt: mqtt.status(),
       allow_public_shell: c.allow_public_shell === true,
