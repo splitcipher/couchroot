@@ -23,6 +23,7 @@ class SnapshotInventoryTests(unittest.TestCase):
                             "boot": "00000000-0000-4000-8000-000000000001",
                             "uptime": "42.0 0.0",
                             "integrity": "ok",
+                            "settings": "db/sdk/develop/ip, value = 127.0.0.1 (String)",
                         }.get(name, "")
                         if name.startswith("file"):
                             value = "%064x" % int(name[4:])
@@ -49,6 +50,8 @@ class SnapshotInventoryTests(unittest.TestCase):
                     self.assertEqual(inventory.call_count, 2)
                     self.assertEqual(sources.call_count, 2)
                 expected = {path: "%064x" % n for n, path in enumerate(paths(device))}
+                self.assertEqual(first["developer_host"], "127.0.0.1")
+                self.assertEqual(second["developer_host"], "127.0.0.1")
                 self.assertEqual(first["files"], expected)
                 self.assertEqual(second["files"], expected)
 

@@ -607,7 +607,6 @@ class Transport:
             files={},
             settings={},
         )
-        state["developer_host"] = state["settings"].get("db/sdk/develop/ip")
         state["agent_registration"] = parse_capture(blocks["agent_registration"])
         state["package_files"] = {
             pkg: blocks["optional_" + pkg] == "present" for pkg in optional
@@ -630,6 +629,7 @@ class Transport:
             state["settings"][match[1]] = (
                 int(match[2]) if match[3] != "String" else match[2]
             )
+        state["developer_host"] = state["settings"].get("db/sdk/develop/ip")
         try:
             state["preferences"] = (
                 json.loads(blocks["preferences"]) if blocks["preferences"] else None
