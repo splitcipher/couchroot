@@ -19,6 +19,13 @@ and signs from current source, prints one summary, then updates in place. Omit
 `--yes` for an interactive confirmation. Without an interactive terminal,
 explicit `--yes` is required.
 
+Before an update, set `TV_SETUP_RECOVERY_DIR` to a private directory containing
+the matching prior signed Hub package. Preparation refuses an update without
+that verified inverse; a file archive alone is insufficient. Apply/readback
+failure automatically attempts signed recovery after installer reconciliation.
+An uncertain recovery remains pending and must be inspected without replaying
+installation. These requirements apply to both SDB and loopback agent updates.
+
 Both selections build the same unified Hub bytes. Runtime model detection
 selects model-specific behavior; each TV still uses its own signing profile,
 identity checks, backup and recovery journal.

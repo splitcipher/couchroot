@@ -463,7 +463,7 @@ def update(
                     version=new_version,
                     recovery_package=str(recovery),
                     startup_finalize="enable app_onboot and app_autorestart, then read back",
-                    coordinator_start="wait for the old host to exit; start once and verify disabled HTTPS readiness",
+                    coordinator_start="verify old coordinator exit or quiescence; start once and verify disabled HTTPS readiness",
                 ),
                 indent=2,
             )

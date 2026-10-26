@@ -295,6 +295,13 @@ original external SDK host and unit readbacks, and exits nonzero. It does not
 retry automatically. A fired fallback means the worker is not verified; inspect
 the retained run before requesting a fresh repair.
 
+A failed forward service can now be closed as a recovered failure after the
+exact rollback completes and the original host is verified. Its timer is stopped
+only with matching unit identities, no running process or queued job, and a
+successful inverse. An unloaded inactive timer is accepted while retaining the
+failed service evidence. Lost settlement replies are reconciled by readback;
+the switch is never replayed. This is not a successful transition or rehearsal.
+
 Keep the displayed run ID. After an interrupted command or lost reply, resume
 that exact private journal:
 
@@ -484,6 +491,31 @@ installation. Deployment and package recovery finalize exactly those two flags o
 the enabled `MiniRoot01.Service` row, then require fresh registration and installed
 byte readback. Unknown registration schemas/values and intentionally disabled apps
 or packages are not automatically repaired.
+
+Managed agent updates also require the retained enrollment's `client.json` for
+pinned HTTPS readiness checks. Before installation they bind the disabled
+coordinator's actual HTTPS-listener PID, start ticks and boot ID. After installed
+bytes and startup registration pass, they require either that old host to exit or
+that its bound process has no listening endpoint and Samsung reports the service
+stopped. Samsung can retain a stopped service's host process. They submit at most
+one service launch and require the new package version captured at coordinator
+startup, with `enabled=false` and `allow_public_shell=false`. The WRT host PID
+may be reused across service contexts. This does not
+enable a worker or switch the SDK host. A lost launch reply is reconciled by
+read-only status checks; it is never automatically replayed.
+
+If startup remains unverified, the update stays pending. Use the existing
+`tv-setup apply --device DEVICE --resume RUN --yes` flow to reconcile readiness;
+it does not reinstall an already verified package. A persistently failed launch
+requires inspection, not a new update. These startup changes have local test
+coverage; hardware results are recorded in the adversarial-review fix plan.
+
+Immediate automatic package recovery waits for installer inactivity and can
+restore an observed partial installation within that same apply invocation.
+It binds package identity/version and readback, checks unrelated state, and
+refuses changes made while signing recovery. This permission is not reconstructed
+from a saved journal: an uncertain recovery or unexplained later drift still
+requires inspection rather than another install.
 
 Package rollback restores the retained code using a newly signed, forward-versioned
 package (for example, a 0.7.53 update can recover the 0.7.52 code as version 0.7.54).

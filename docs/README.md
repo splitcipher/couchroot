@@ -34,6 +34,8 @@ They are not deployment instructions or acceptance of the current source.
 
 ## Project plans and release records
 
+- [Adversarial review fixes](plans/adversarial-review-fixes.md)
+
 - [Couchroot .NET deprecation plan](project/dotnet-deprecation-plan.md)
 - [Source publication review — 2026-10-11](project/publication-review.md)
 - [QN90A cleanup tracker](project/qn90a-cleanup-plan.md)
