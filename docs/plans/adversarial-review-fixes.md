@@ -75,7 +75,7 @@ recovery still fail closed for inspection; automatic recovery does not waive tho
 guards. First installations retain their existing separate acceptance workflow.
 Source-revision gate removal and firmware simplification were left unchanged
 because the review found no defect in those changes. Existing commit history was
-not rewritten; these fixes remain local working-tree changes.
+not rewritten; the fixes were subsequently committed separately as recorded below.
 
 ## Deployment-discovered corrections
 
@@ -126,7 +126,7 @@ Final checks passed on both devices: version 0.7.75, enabled, connected,
 worker ready, live Developer Mode host on loopback, public shell disabled, same
 boot as the update, and no pending setup/SDK/native operations. No reboot was
 submitted. Signed packages, credentials, raw journals, and operation evidence
-remain outside Git. The source fixes remain uncommitted in this checkout.
+remain outside Git. This was the initial deployment, before the follow-up below.
 
 Physical Hub navigation, reboot, standby, power loss, deliberate worker-loss and
 wrong-host tests, and QN90A's deliberate rollback rehearsal remain unqualified.
@@ -151,4 +151,25 @@ available for disruptive checks with physical assistance.
   signed package recovery, coordinator readiness, audit behavior, SDK snapshot
   parsing, and systemd execution tests. No private artifacts are included.
 
-Hardware qualification results will be recorded below after observation.
+### Follow-up deployment and fault qualification
+
+Both TVs now run signed agent **0.7.76**, with signed 0.7.75 recovery enrolled.
+Managed updates verified installed bytes, startup registration, and coordinator
+readiness. Guarded external SDK switching and return to loopback completed on
+both models without a physical Developer Mode change.
+
+Both models passed the live fault rehearsal: the pinned helper refused a request
+whose expected host did not match the actual host, leaving settings unchanged.
+After a successful external switch, the exact verified native worker was killed
+while rollback remained armed. Worker loss was observed; automatic rollback then
+restored loopback and a fresh worker identity without manual rescue. Both agents
+were enabled, connected and ready, with public shell disabled and no reboot.
+
+S90D's first attempt encountered a transient SDK connection failure before fault
+injection. Its existing rollback was reconciled successfully; that attempt is
+not counted as worker-loss evidence. A separate subsequent run performed and
+passed the fault test. Private journals retain both attempts.
+
+The owner confirmed S90D Hub launch, directional navigation, app launch/return,
+and Samsung Home fallback worked. Physical lifecycle checks remain in progress;
+software readiness alone is not evidence of visible startup or navigation.
