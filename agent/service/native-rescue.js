@@ -49,7 +49,7 @@ function validatePlan(value, device) {
       'tag',
       'target',
     ],
-    allowed = new Set([...required, 'firmware_file_sha256']);
+    allowed = new Set([...required, 'firmware_file_sha256', 'rollback']);
   if (
     !value ||
     typeof value !== 'object' ||
@@ -80,6 +80,28 @@ function validatePlan(value, device) {
     value.delay_seconds > 300
   )
     throw Error('Invalid SDK rescue plan');
+  if (value.rollback !== undefined) {
+    const peer = value.rollback;
+    if (!peer || typeof peer !== 'object' || 'rollback' in peer)
+      throw Error('Invalid paired rollback');
+    validatePlan(peer, device);
+    if (
+      [
+        'model',
+        'boot_id',
+        'code_directory',
+        'binary_sha256',
+        'firmware',
+        'architecture',
+        'firmware_file_sha256',
+      ].some((key) => peer[key] !== value[key]) ||
+      peer.expected !== value.target ||
+      peer.target !== value.expected ||
+      peer.tag === value.tag ||
+      peer.delay_seconds <= value.delay_seconds + 30
+    )
+      throw Error('Paired rollback does not protect this switch');
+  }
   return value;
 }
 function validateRequest(value, device) {
@@ -110,11 +132,13 @@ function validateRequest(value, device) {
     Array.isArray(value) ||
     Object.keys(value).sort().join('|') !==
       'action|id|plan|plan_sha256|worker_sha256' ||
-    !['arm', 'inspect', 'retire'].includes(value.action) ||
+    !['arm', 'inspect', 'retire', 'settle'].includes(value.action) ||
     !DIGEST.test(value.worker_sha256 || '')
   )
     throw Error('Invalid SDK rescue request');
   validatePlan(value.plan, device);
+  if (value.action === 'settle' && !value.plan.rollback)
+    throw Error('Settlement requires a paired forward plan');
   if (value.plan_sha256 !== hash(json(value.plan)))
     throw Error('SDK rescue plan digest mismatch');
   return value;
@@ -204,11 +228,141 @@ function guards(plan, workerSha256, workerPid, action) {
       '.service)" = RemainAfterExit=yes\n';
   return { script, unit, description };
 }
+const deadlineAwk =
+  'BEGIN {ok=0; units["w"]=604800000000; units["d"]=86400000000; ' +
+  'units["h"]=3600000000; units["min"]=60000000; units["s"]=1000000; ' +
+  'units["ms"]=1000; units["us"]=1; ' +
+  'if (deadline ~ /^[0-9]+$/) value=deadline+0; else { ' +
+  'n=split(deadline,parts," "); previous=1e20; value=0; ' +
+  'for (i=1;i<=n;i++) { token=parts[i]; ' +
+  'if (token !~ /^[0-9]+([.][0-9]+)?(w|d|h|min|s|ms|us)$/) exit 1; ' +
+  'unit=token; sub(/^[0-9]+([.][0-9]+)?/,"",unit); ' +
+  'scale=units[unit]; if (!scale || scale>=previous) exit 1; ' +
+  'value+=(token+0)*scale; previous=scale; } } } ';
+
+function rollbackGuard(plan, margin) {
+  const peer = plan.rollback;
+  if (!peer) return '';
+  const unit = 'couchroot-native-rescue-' + peer.tag;
+  let script = '';
+  for (const [suffix, property, expected] of [
+    [
+      'service',
+      'Description',
+      'couchroot-native-rescue:' + hash(json(peer, true)),
+    ],
+    ['service', 'RemainAfterExit', 'yes'],
+    ['service', 'ActiveState', 'inactive'],
+    ['service', 'ExecMainStartTimestampMonotonic', '0'],
+    ['service', 'MainPID', '0'],
+    ['timer', 'ActiveState', 'active'],
+  ])
+    script +=
+      'test "$(systemctl show -p ' +
+      property +
+      ' ' +
+      unit +
+      '.' +
+      suffix +
+      ')" = ' +
+      quote(property + '=' + expected) +
+      '\n';
+  // Uptime includes suspend: this comparison can refuse conservatively, but
+  // cannot grant extra time. awk avoids 32-bit shell arithmetic overflow.
+  return (
+    script +
+    'deadline=$(systemctl show -p NextElapseUSecMonotonic ' +
+    unit +
+    '.timer)\n' +
+    'deadline=${deadline#NextElapseUSecMonotonic=}\n' +
+    'awk -v deadline="$deadline" ' +
+    quote(
+      deadlineAwk +
+        'NF == 2 && $1 ~ /^[0-9]+([.][0-9]+)?$/ {ok=(value > ($1 + ' +
+        margin +
+        ') * 1000000)} END {exit !ok}'
+    ) +
+    ' /proc/uptime\n'
+  );
+}
+function settlementGuard(plan) {
+  if (!plan.rollback) throw Error('Settlement requires a paired forward plan');
+  const unit = 'couchroot-native-rescue-' + plan.tag;
+  const rollback = 'couchroot-native-rescue-' + plan.rollback.tag;
+  let script =
+    'test "$(vconftool get db/sdk/develop/ip)" = ' +
+    quote('db/sdk/develop/ip, value = ' + plan.expected + ' (String)') +
+    '\n';
+  for (const [name, value, active, result] of [
+    [unit, plan, 'failed', null],
+    [rollback, plan.rollback, 'active', 'success'],
+  ]) {
+    const properties = {
+      Description: 'couchroot-native-rescue:' + hash(json(value, true)),
+      RemainAfterExit: 'yes',
+      ActiveState: active,
+      MainPID: '0',
+    };
+    if (result)
+      Object.assign(properties, { Result: result, ExecMainStatus: '0' });
+    for (const [prop, expected] of Object.entries(properties))
+      script +=
+        'test "$(systemctl show -p ' +
+        prop +
+        ' ' +
+        name +
+        '.service)" = ' +
+        quote(prop + '=' + expected) +
+        '\n';
+    script +=
+      'started=$(systemctl show -p ExecMainStartTimestampMonotonic ' +
+      name +
+      '.service)\nstarted=${started#ExecMainStartTimestampMonotonic=}\ncase "$started" in ""|*[!0-9]*) exit 1;; esac\ntest "$started" != 0\n';
+  }
+  script +=
+    'result=$(systemctl show -p Result ' +
+    unit +
+    '.service)\ntest "$result" != Result=success\ntest "$result" != Result=\n';
+  script +=
+    'test "$(systemctl show -p NextElapseUSecMonotonic ' +
+    rollback +
+    '.timer)" = NextElapseUSecMonotonic=infinity\n';
+  script +=
+    'test "$(systemctl show --all -p Job ' +
+    unit +
+    '.service)" = Job=\ncase "$(systemctl show -p ActiveState ' +
+    unit +
+    '.timer)" in\nActiveState=active) systemctl stop ' +
+    unit +
+    '.timer;;\nActiveState=inactive) :;;\n*) exit 1;;\nesac\n';
+  for (const [prop, expected] of [
+    ['MainPID', '0'],
+    ['ActiveState', 'failed'],
+  ])
+    script +=
+      'test "$(systemctl show -p ' +
+      prop +
+      ' ' +
+      unit +
+      '.service)" = ' +
+      prop +
+      '=' +
+      expected +
+      '\n';
+  return (
+    script +
+    'test "$(systemctl show --all -p Job ' +
+    unit +
+    '.service)" = Job=\ntest "$(systemctl show -p ActiveState ' +
+    unit +
+    '.timer)" = ActiveState=inactive\necho NATIVE_RESCUE_SETTLED_FAILED\n'
+  );
+}
 function armScript(plan, workerSha256, workerPid) {
   const guarded = guards(plan, workerSha256, workerPid, 'arm');
   const unit = guarded.unit,
     binary = plan.code_directory + '/sdk-host-recovery';
-  let script = guarded.script;
+  let script = guarded.script + rollbackGuard(plan, plan.delay_seconds + 30);
   for (const suffix of ['.service', '.timer'])
     script +=
       'test "$(systemctl show -p LoadState ' +
@@ -226,6 +380,7 @@ function armScript(plan, workerSha256, workerPid) {
     ' | cut -d " " -f 1)" = ' +
     plan.binary_sha256 +
     '\n' +
+    rollbackGuard(plan, 30) +
     '/usr/bin/env -i PATH=/usr/bin:/bin ' +
     quote(binary) +
     ' set ' +
@@ -246,7 +401,8 @@ function armScript(plan, workerSha256, workerPid) {
     '-p PrivateMounts=yes -p BindReadOnlyPaths=' +
     quote(plan.code_directory) +
     ' /bin/sh -c ' +
-    quote(invocation) +
+    // Preserve shell parameter expansion through systemd's ExecStart expansion.
+    quote(invocation.replace(/\$/g, '$$$$')) +
     // Samsung's systemd-run reports the new timer on stderr too. Neither
     // stream is operation evidence; the fixed marker and systemctl guards are.
     ' >/dev/null 2>&1\n' +
@@ -336,7 +492,13 @@ async function run({ request, execute, workerPid, bootId }) {
       '.timer\n' +
       'systemctl show -p ActiveState -p Result -p ExecMainStatus -p ExecMainStartTimestampMonotonic -p MainPID ' +
       unit +
+      '.service\n' +
+      'systemctl show --all -p Job ' +
+      unit +
       '.service\n';
+  } else if (request.action === 'settle') {
+    marker = 'NATIVE_RESCUE_SETTLED_FAILED';
+    script += settlementGuard(plan);
   } else {
     marker = 'NATIVE_RESCUE_RETIRED_UNFIRED';
     script +=
@@ -384,7 +546,7 @@ async function run({ request, execute, workerPid, bootId }) {
   }
   const lines = result.stdout.trim().split('\n');
   if (
-    (['arm', 'retire'].includes(request.action) &&
+    (['arm', 'retire', 'settle'].includes(request.action) &&
       result.stdout !== marker + '\n') ||
     (request.action === 'inspect' && lines[0] !== marker)
   ) {
@@ -398,4 +560,11 @@ async function run({ request, execute, workerPid, bootId }) {
     ...(request.action === 'inspect' ? { output: result.stdout } : {}),
   };
 }
-module.exports = { json, validatePlan, validateRequest, run };
+module.exports = {
+  json,
+  validatePlan,
+  validateRequest,
+  run,
+  rollbackGuard,
+  settlementGuard,
+};

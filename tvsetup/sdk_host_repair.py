@@ -13,7 +13,7 @@ from agent.client import request
 from .common import Refused, STATE, atomic_json, lock, read_json, safe_id, sha
 from .engine import pending, run_id
 from .fieldkit import Run
-from .native_rescue import plan as rescue_plan, plan_sha256, submit
+from .native_rescue import plan as rescue_plan, plan_sha256, submit, monotonic_usec
 from .site import configured_profile, load_site
 from .transport import Transport
 
@@ -168,6 +168,13 @@ class Repair:
         self.require_idle_native()
         if status.get("selected_implementation") != "native-prototype":
             raise Refused("SDK-host repair requires the committed native worker")
+        if self.external_direction and status.get("sdk_host_transition") != {
+            "schema": 2,
+            "paired_rollback": True,
+        }:
+            raise Refused(
+                "External SDK switching requires paired-rollback support in the installed agent; use separately approved external maintenance to upgrade it"
+            )
         if self.external_direction and (
             not status.get("worker_ready")
             or not status.get("connected")
@@ -251,6 +258,7 @@ class Repair:
             target,
             firmware=self.profile["firmware"],
             delay_seconds=SWITCH_DELAY,
+            rollback=rollback,
         )
         self.doc = dict(
             schema=1,
@@ -270,6 +278,11 @@ class Repair:
         return self.doc
 
     def _arm(self, value, name):
+        if name == "switch" and value.get("rollback") != self.doc["rollback"]:
+            raise Refused(
+                "Unpaired legacy switch cannot be armed; reconcile rollback first"
+            )
+
         def execute(_request, script):
             if self.external_direction:
                 result = self._native("arm", plan=value)
@@ -332,13 +345,6 @@ class Repair:
         for name, record in records.items():
             if record is not None:
                 self.save(**{name + "_submitted": record["submitted_utc_seconds"]})
-        if (
-            all(records.values())
-            and time.time() >= self.doc["switch_submitted"] + SWITCH_DELAY
-        ):
-            self.save("armed")
-            self.close_external()
-            return self.acquire()
         states = {
             name: self._inspect_unit(name) if record else {"state": "missing"}
             for name, record in records.items()
@@ -414,7 +420,10 @@ class Repair:
             if not self._worker_ready(self.status()):
                 self.save("fallback-required")
                 return self.reconcile_fallback()
-            self.save("ready", external_verified=True)
+            self.save(
+                "fallback-required" if self.rehearse else "ready",
+                external_verified=True,
+            )
         else:
             self._set_enabled(True)
             while time.time() < deadline:
@@ -465,7 +474,9 @@ class Repair:
         self.run.intent(
             action + "-" + body["id"], dict(endpoint="/v1/native/sdk-host", body=body)
         )
-        if action == "retire":
+        if action == "settle":
+            self.save(settle_request=body["id"])
+        if action == "retire" and selected == self.doc["rollback"]:
             self.save("finalize-submitted", finalize_request=body["id"])
         response = self.run.call("POST", "/v1/native/sdk-host", body)
         if response.get("state") != "submitted" or response.get("id") != body["id"]:
@@ -528,6 +539,9 @@ class Repair:
         return self._complete()
 
     def finalize(self):
+        if self.rehearse:
+            self.save("fallback-required")
+            return self.reconcile_fallback()
         result = self._native("retire")
         if result.get("tag") != self.doc["rollback"]["tag"]:
             raise Refused("Wrong SDK rollback was retired")
@@ -536,7 +550,11 @@ class Repair:
     @staticmethod
     def _inspection(result):
         lines = (result.get("output") or "").splitlines()
-        if not lines or lines[0] != "NATIVE_RESCUE_INSPECTED" or len(lines) != 8:
+        if (
+            not lines
+            or lines[0] != "NATIVE_RESCUE_INSPECTED"
+            or len(lines) not in (8, 9)
+        ):
             raise Refused("SDK rescue inspection was incomplete")
         if any("=" not in line for line in lines[1:]):
             raise Refused("SDK rescue inspection was malformed")
@@ -545,13 +563,13 @@ class Repair:
         service_keys = [key for key, _ in pairs[2:]]
         if (
             len(set(timer_keys)) != 2
-            or len(set(service_keys)) != 5
+            or len(set(service_keys)) != len(service_keys)
             or set(timer_keys)
             != {
                 "ActiveState",
                 "NextElapseUSecMonotonic",
             }
-            or set(service_keys)
+            or set(service_keys) - {"Job"}
             != {
                 "ActiveState",
                 "ExecMainStartTimestampMonotonic",
@@ -570,6 +588,7 @@ class Repair:
             pid=values["MainPID"],
             result=values["Result"],
             exec_status=values["ExecMainStatus"],
+            job=values.get("Job"),
         )
 
     def _inspect_unit(self, name):
@@ -582,10 +601,7 @@ class Repair:
             if int(native["started"]) > 0 or int(native["pid"]) > 0:
                 state = "fired"
             elif native["timer"] == "active" and native["service"] == "inactive":
-                if (
-                    not native["next_elapse"].isdigit()
-                    or int(native["next_elapse"]) <= 0
-                ):
+                if monotonic_usec(native["next_elapse"]) <= 0:
                     raise Refused("Armed SDK rescue timer has no bounded deadline")
                 state = "armed"
             elif native["timer"] == native["service"] == "inactive":
@@ -604,6 +620,7 @@ class Repair:
                     "ExecMainStatus": native["exec_status"],
                     "ExecMainStartTimestampMonotonic": native["started"],
                     "MainPID": native["pid"],
+                    "Job": native["job"],
                 },
             )
 
@@ -622,6 +639,8 @@ class Repair:
             + "systemctl show -p LoadState -p ActiveState -p Description "
             + "-p RemainAfterExit -p Result -p ExecMainStatus "
             + "-p ExecMainStartTimestampMonotonic -p MainPID "
+            + unit
+            + ".service\nsystemctl show --all -p Job "
             + unit
             + ".service\n"
         )
@@ -649,7 +668,12 @@ class Repair:
                 "MainPID",
             },
         }
-        if {key: set(value) for key, value in sections.items()} != expected:
+        # Old saved transport fixtures omit Job; settlement requires it explicitly.
+        actual = {
+            key: set(value) - ({"Job"} if key == "service" else set())
+            for key, value in sections.items()
+        }
+        if actual != expected:
             raise Refused("SDK rescue inspection was incomplete")
         timer, service = sections["timer"], sections["service"]
         if timer["LoadState"] == service["LoadState"] == "not-found":
@@ -663,7 +687,14 @@ class Repair:
                 raise Refused("Missing SDK rescue unit has inconsistent evidence")
             return dict(state="missing", timer=timer, service=service)
         if (
-            timer["LoadState"] != "loaded"
+            (
+                timer["LoadState"] != "loaded"
+                and not (
+                    timer["LoadState"] == "not-found"
+                    and timer["ActiveState"] == "inactive"
+                    and timer["NextElapseUSecMonotonic"] == "infinity"
+                )
+            )
             or service["LoadState"] != "loaded"
             or service["Description"] != description
             or service["RemainAfterExit"] != "yes"
@@ -675,10 +706,7 @@ class Repair:
         if int(started) > 0 or int(service["MainPID"]) > 0:
             state = "fired"
         elif timer["ActiveState"] == "active" and service["ActiveState"] == "inactive":
-            if (
-                not timer["NextElapseUSecMonotonic"].isdigit()
-                or int(timer["NextElapseUSecMonotonic"]) <= 0
-            ):
+            if monotonic_usec(timer["NextElapseUSecMonotonic"]) <= 0:
                 raise Refused("Armed SDK rescue timer has no bounded deadline")
             state = "armed"
         elif (
@@ -716,6 +744,9 @@ class Repair:
         if phase in ("armed", "acquiring"):
             return self.acquire()
         if phase in ("ready", "finalize-submitted"):
+            if self.rehearse:
+                self.save("fallback-required")
+                return self.reconcile_fallback()
             current = self.status()
             if not current.get("worker_ready") or not current.get("connected"):
                 self.save("acquiring")
@@ -744,11 +775,27 @@ class Repair:
             state["state"] != "fired"
             or service["Result"] != "success"
             or service["ExecMainStatus"] != "0"
+            or service["ActiveState"] != "active"
+            or service["MainPID"] != "0"
             or state["timer"]["NextElapseUSecMonotonic"] != "infinity"
         ):
             raise Refused(
                 name + " did not fire and complete cleanly; inspect without replay"
             )
+
+    def _wait_fired(self, name):
+        deadline = time.monotonic() + 30
+        while True:
+            state = self._inspect_unit(name)
+            service = state["service"]
+            if service["ActiveState"] != "activating" and service["MainPID"] == "0":
+                self._require_fired("SDK " + name, state)
+                return state
+            if time.monotonic() >= deadline:
+                raise Refused(
+                    "SDK " + name + " is still running; inspect without replay"
+                )
+            self.sleep(1)
 
     def reconcile_fallback(self):
         remaining = self.doc["rollback_submitted"] + ROLLBACK_DELAY + 2 - time.time()
@@ -771,13 +818,13 @@ class Repair:
                 raise Refused(
                     "Rollback did not restore loopback; inspect without replay"
                 )
-            self._require_fired("SDK rollback", self._inspect_unit("rollback"))
-            if self._arm_record("switch") is not None:
-                self._require_fired("SDK switch", self._inspect_unit("switch"))
-            phase = "rollback-verified" if self.rehearse else "fallback-restored"
+            self._wait_fired("rollback")
+            switched = self._reconcile_switch()
+            rehearsed = self.rehearse and switched and self.doc.get("external_verified")
+            phase = "rollback-verified" if rehearsed else "fallback-restored"
             self.save(
                 phase,
-                verified=bool(self.rehearse),
+                verified=bool(rehearsed),
                 rollback_verified=True,
                 external_verified=bool(
                     self.rehearse and self.doc.get("external_verified")
@@ -791,9 +838,62 @@ class Repair:
             raise Refused(
                 "Rollback did not restore external SDK access; inspect without replay"
             )
-        states = {name: self._inspect_unit(name) for name in ("rollback", "switch")}
-        self._require_fired("SDK rollback", states["rollback"])
+        self._wait_fired("rollback")
+        self._reconcile_switch()
+        self.close_external()
+        self.save("fallback-restored", verified=False, rollback_verified=True)
+        return self.doc
+
+    def _reconcile_switch(self):
+        if self.external_direction and self._arm_record("switch") is None:
+            return False
+        state = self._inspect_unit("switch")
+        service = state["service"]
+        if (
+            state["state"] == "fired"
+            and service["ActiveState"] == "failed"
+            and service["MainPID"] == "0"
+        ):
+            if service["Result"] in ("", "success"):
+                raise Refused("Failed SDK switch has inconsistent execution evidence")
+            self.save(switch_failure=service)
+            if state["timer"]["ActiveState"] != "inactive":
+                if self.external_direction:
+                    if self.doc.get("settle_request"):
+                        raise Refused(
+                            "Uncertain settlement is not quiescent; inspect without replay"
+                        )
+                    self._native("settle", plan=self.doc["switch"])
+                else:
+                    submit(
+                        self.doc["switch"],
+                        "settle",
+                        self.folder / "switch",
+                        lambda _request, script: dict(
+                            exit_code=0,
+                            timed_out=False,
+                            stdout=self.external().root(script),
+                            stderr="",
+                        ),
+                    )
+                state = self._inspect_unit("switch")
+                service = state["service"]
+            if (
+                state["timer"]["ActiveState"] != "inactive"
+                or service.get("Job") != ""
+                or service["MainPID"] != "0"
+                or service["ActiveState"] != "failed"
+            ):
+                raise Refused(
+                    "Failed SDK switch is not quiescent; inspect without replay"
+                )
+            return False
+        states = {"switch": state}
         if states["switch"]["state"] == "armed":
+            if self.external_direction:
+                raise Refused(
+                    "Forward timer still armed after rollback; inspect without replay"
+                )
             submit(
                 self.doc["switch"],
                 "retire",
@@ -806,16 +906,10 @@ class Repair:
                 ),
             )
             states["switch"] = self._inspect_unit("switch")
-        for name, state in states.items():
-            if name == "switch" and (
-                (state["state"] == "missing" and self._arm_record(name) is None)
-                or state["state"] == "inactive"
-            ):
-                continue
-            self._require_fired("SDK " + name, state)
-        self.close_external()
-        self.save("fallback-restored", verified=False, rollback_verified=True)
-        return self.doc
+        if states["switch"]["state"] in ("missing", "inactive"):
+            return False
+        self._wait_fired("switch")
+        return True
 
 
 def _print_plan(doc, as_json):

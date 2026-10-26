@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from tvsetup.common import Refused, read_json
 from tvsetup.cli import parser
 from tvsetup.config import profile
-from tvsetup.sdk_host_repair import Repair, ROLLBACK_DELAY
+from tvsetup.sdk_host_repair import Repair, ROLLBACK_DELAY, SWITCH_DELAY
 
 
 BOOT = "00000000-0000-4000-8000-000000000001"
@@ -47,6 +47,7 @@ class Agent:
         self.sdk_calls = 0
         self.sdk_failures = set()
         self.fail_rollback = False
+        self.fail_switch = False
 
     def _advance(self):
         for unit in sorted(self.units.values(), key=lambda row: row["at"]):
@@ -54,7 +55,10 @@ class Agent:
                 continue
             unit["fired"] = True
             plan = unit["plan"]
-            if self.host == plan["expected"]:
+            if self.fail_switch and plan['delay_seconds'] == SWITCH_DELAY:
+                unit['result'] = 'exit-code'
+                continue
+            if self.host in (plan["expected"], plan["target"]):
                 self.host = plan["target"]
                 unit["result"] = (
                     "failed"
@@ -78,6 +82,7 @@ class Agent:
             phase="ready" if ready else "selection-required",
             in_flight_requests=0,
             selected_implementation="native-prototype",
+            sdk_host_transition={"schema": 2, "paired_rollback": True},
         )
 
     def __call__(self, credentials, method, route, body=None, **kw):
@@ -120,6 +125,10 @@ class Agent:
             unit = self.units.get(plan["tag"])
             if action == "arm":
                 assert unit is None, "an arm request must never be replayed"
+                if "rollback" in plan:
+                    peer = self.units[plan["rollback"]["tag"]]
+                    if peer["fired"] or peer["retired"] or peer["at"] <= self.clock.now + plan["delay_seconds"] + 30:
+                        raise Refused("Paired rollback is not live")
                 unit = self.units[plan["tag"]] = dict(
                     plan=plan,
                     at=self.clock.now + plan["delay_seconds"],
@@ -132,8 +141,12 @@ class Agent:
                 assert unit is not None and not unit["fired"]
                 unit["retired"] = True
                 result = dict(action="retire", tag=plan["tag"])
+            elif action == 'settle':
+                assert unit['fired'] and unit['result'] == 'exit-code'
+                unit['retired'] = True
+                result = dict(action='settle', tag=plan['tag'])
             elif action == "inspect":
-                active = not unit["fired"] and not unit["retired"]
+                active = (not unit["fired"] or unit['result'] == 'exit-code') and not unit["retired"]
                 result = dict(
                     action="inspect",
                     tag=plan["tag"],
@@ -141,7 +154,7 @@ class Agent:
                         "NATIVE_RESCUE_INSPECTED\nActiveState="
                         + ("active" if active else "inactive")
                         + "\nNextElapseUSecMonotonic="
-                        + ("1234" if active else "infinity")
+                        + (("0" if unit['result'] == 'exit-code' else "1234") if active else "infinity")
                         # Samsung may reorder systemctl properties.
                         + "\nMainPID=0\nExecMainStartTimestampMonotonic="
                         + ("123" if unit["fired"] else "0")
@@ -149,7 +162,7 @@ class Agent:
                         + (unit["result"] or "")
                         + "\nExecMainStatus="
                         + ("0" if unit["result"] == "success" else "1")
-                        + "\nActiveState=inactive\n"
+                        + "\nActiveState=" + ("active" if unit["result"] == "success" else "failed" if unit['result'] == 'exit-code' else "inactive") + "\nJob=\n"
                     ),
                 )
             else:
@@ -191,6 +204,7 @@ class ExternalRepairTests(unittest.TestCase):
         self.agent = Agent(self.clock)
         self.patches = [
             patch("tvsetup.sdk_host_repair.time.time", self.clock.time),
+            patch("tvsetup.sdk_host_repair.time.monotonic", self.clock.time),
             patch("tvsetup.native_rescue.time.time", self.clock.time),
             patch(
                 "tvsetup.toolkit.load",
@@ -278,6 +292,16 @@ class ExternalRepairTests(unittest.TestCase):
         self.assertFalse(result["verified"])
         self.assertEqual(self.actions("retire"), 0)
         self.assertEqual(self.agent.disable_calls, 0)
+
+    def test_failed_forward_rehearsal_is_recovered_failure_not_successful_rehearsal(self):
+        self.agent.fail_switch = True
+        repair = self.repair(rollback_rehearsal=True); repair.prepare()
+        result = repair.apply()
+        self.assertEqual(result['phase'], 'fallback-restored')
+        self.assertFalse(result['verified'])
+        self.assertEqual(self.agent.host, '127.0.0.1')
+        self.assertEqual(result['switch_failure']['Result'], 'exit-code')
+        self.assertEqual(self.actions('settle'), 1)
 
     def test_external_sdb_reconnects_while_sdbd_settles(self):
         self.agent.sdk_failures = {1, 2}
@@ -399,6 +423,14 @@ class ExternalRepairTests(unittest.TestCase):
             self.repair().prepare()
         self.assertEqual(self.actions("arm"), 0)
 
+    def test_old_agent_is_refused_before_arming_any_timer(self):
+        repair = self.repair()
+        status = self.agent.status()
+        status.pop("sdk_host_transition")
+        with patch.object(repair, "status", return_value=status), self.assertRaisesRegex(Refused, "paired-rollback support"):
+            repair.prepare()
+        self.assertEqual(self.actions("arm"), 0)
+
     def test_rollback_rehearsal_fires_real_timer_and_recovers_worker(self):
         repair = self.repair(rollback_rehearsal=True)
         repair.prepare()
@@ -426,6 +458,49 @@ class ExternalRepairTests(unittest.TestCase):
         self.assertEqual(
             read_json(self.folder / "journal.json")["phase"], "fallback-required"
         )
+
+    def test_delay_after_rollback_arm_cannot_arm_unprotected_switch(self):
+        repair = self.repair()
+        repair.prepare()
+        original = repair._arm
+        def delayed(value, name):
+            result = original(value, name)
+            if name == "rollback":
+                self.clock.sleep(ROLLBACK_DELAY + 1)
+            return result
+        with patch.object(repair, "_arm", side_effect=delayed):
+            with self.assertRaisesRegex(Refused, "not live"):
+                repair.arm()
+        self.clock.sleep(11)
+        self.agent._advance()
+        self.assertEqual(self.agent.host, "127.0.0.1")
+        self.assertEqual(len(self.agent.units), 1)
+
+    def test_resume_ready_rehearsal_preserves_rollback(self):
+        repair = self.repair(rollback_rehearsal=True)
+        repair.prepare()
+        repair.arm()
+        self.clock.sleep(11)
+        repair.save("ready", external_verified=True)
+        result = self.repair().resume()
+        self.assertEqual(result["phase"], "rollback-verified")
+        self.assertEqual(self.actions("retire"), 0)
+        self.assertTrue(self.agent.enabled)
+        self.assertEqual(self.agent.host, "127.0.0.1")
+
+    def test_running_service_is_polled_and_never_accepted_early(self):
+        repair = self.repair()
+        running = dict(state="fired", timer={"NextElapseUSecMonotonic": "infinity"},
+                       service=dict(ActiveState="activating", MainPID="1234", Result="success", ExecMainStatus="0"))
+        with self.assertRaises(Refused):
+            repair._require_fired("SDK rollback", running)
+        complete = {**running, "service": {**running["service"], "ActiveState": "active", "MainPID": "0"}}
+        with patch.object(repair, "_inspect_unit", side_effect=[running, complete]) as inspect:
+            self.assertEqual(repair._wait_fired("rollback"), complete)
+        self.assertEqual(inspect.call_count, 2)
+        with patch.object(repair, "_inspect_unit", return_value=running):
+            with self.assertRaisesRegex(Refused, "still running"):
+                repair._wait_fired("rollback")
 
 
 if __name__ == "__main__":

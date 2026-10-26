@@ -179,6 +179,7 @@ function createAgent(config, options = {}) {
       worker_id: workerStatus && workerStatus.worker_id,
       capabilities: workerStatus ? workerStatus.capabilities : [],
       hub_deployment: { schema: 1, package: 'MiniHub001' },
+      sdk_host_transition: { schema: 2, paired_rollback: true },
       last_root_acquired_at: lastAcquired,
       device: config.device,
       enabled: running,

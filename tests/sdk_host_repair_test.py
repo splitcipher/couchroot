@@ -39,6 +39,11 @@ class Agent:
         self.outage_until = 0
         self.fail_disable = False
         self.lose_switch = False
+        self.refuse_switch = False
+        self.failed_switch = False
+        self.settled_switch = False
+        self.lose_settle = False
+        self.settle_calls = 0
         self.lose_rollback = False
         self.units = {}
         self.unit_descriptions = {}
@@ -49,6 +54,7 @@ class Agent:
             self.enabled
             and switched
             and self.acquire
+            and not self.failed_switch
             and self.clock.now >= self.outage_until
             and (self.rollback_at is None or self.clock.now < self.rollback_at)
         )
@@ -130,6 +136,12 @@ class Transport:
         return "db/sdk/develop/ip, value = 192.0.2.75 (String)\n"
 
     def root(self, script, *args, **kw):
+        if 'NATIVE_RESCUE_SETTLED_FAILED' in script:
+            self.agent.settle_calls += 1
+            self.agent.settled_switch = True
+            if self.agent.lose_settle:
+                raise TimeoutError('lost settlement reply')
+            return 'NATIVE_RESCUE_SETTLED_FAILED\n'
         if (
             script.startswith('set -eu\ntest "$(cat /proc/sys/kernel/random/boot_id)"')
             and "sha256sum /opt/couchroot-native-recovery/" in script
@@ -143,6 +155,8 @@ class Transport:
                 r"--description=couchroot-native-rescue:([a-f0-9]{64})", script
             ).group(1)
             kind = "rollback" if "--on-active=120s" in script else "switch"
+            if kind == "switch" and self.agent.refuse_switch:
+                raise TimeoutError("switch refused before creating units")
             if kind == "rollback":
                 self.agent.rollback_at = self.clock.now + ROLLBACK_DELAY
             else:
@@ -174,12 +188,17 @@ class Transport:
             fired = self.clock.now >= at
             active = "inactive" if fired else "active"
             started = "123" if fired else "0"
+            if kind == 'switch' and fired and self.agent.failed_switch:
+                timer = ('LoadState=not-found\nActiveState=inactive\nNextElapseUSecMonotonic=infinity'
+                         if self.agent.settled_switch else 'LoadState=loaded\nActiveState=active\nNextElapseUSecMonotonic=0')
+                return ('TIMER\n' + timer + '\nSERVICE\nLoadState=loaded\nActiveState=failed\nDescription=couchroot-native-rescue:'
+                        + self.agent.unit_descriptions[tag] + '\nRemainAfterExit=yes\nResult=exit-code\nExecMainStatus=1\nExecMainStartTimestampMonotonic=123\nMainPID=0\nJob=\n')
             return (
                 "TIMER\nLoadState=loaded\nActiveState="
                 + active
                 + "\nNextElapseUSecMonotonic="
                 + ("infinity" if fired else "1234")
-                + "\nSERVICE\nLoadState=loaded\nActiveState=inactive\nDescription="
+                + "\nSERVICE\nLoadState=loaded\nActiveState=" + ("active" if fired else "inactive") + "\nDescription="
                 + "couchroot-native-rescue:"
                 + self.agent.unit_descriptions[tag]
                 + "\nRemainAfterExit=yes\nResult="
@@ -310,6 +329,36 @@ class RepairTests(unittest.TestCase):
         self.assertEqual(self.agent.native_calls, [])
         self.assertEqual(self.transports, 2)
         self.assertGreaterEqual(self.clock.now, 1000 + ROLLBACK_DELAY)
+
+    def test_failed_switch_recovers_and_settles_without_replaying_switch(self):
+        self.agent.failed_switch = True
+        repair = self.repair(); repair.prepare()
+        result = repair.apply()
+        self.assertEqual(result['phase'], 'fallback-restored')
+        self.assertFalse(result['verified'])
+        self.assertEqual(result['switch_failure']['Result'], 'exit-code')
+        self.assertEqual(self.agent.settle_calls, 1)
+
+    def test_lost_settlement_reply_reconciles_unloaded_timer_without_replay(self):
+        self.agent.failed_switch = self.agent.lose_settle = True
+        repair = self.repair(); repair.prepare()
+        with self.assertRaises(TimeoutError): repair.apply()
+        result = self.repair().resume()
+        self.assertEqual(result['phase'], 'fallback-restored')
+        self.assertEqual(self.agent.settle_calls, 1)
+
+    def test_refused_switch_resumes_by_inspecting_fired_rollback_without_worker_attempt(self):
+        self.agent.refuse_switch = True
+        repair = self.repair()
+        repair.prepare()
+        with self.assertRaises(TimeoutError):
+            repair.apply()
+        self.clock.now = 1000 + ROLLBACK_DELAY + 2
+        routes = len(self.agent.routes)
+        result = self.repair().resume()
+        self.assertEqual(result["phase"], "fallback-restored")
+        self.assertNotIn(("POST", "/v1/enable"), self.agent.routes[routes:])
+        self.assertEqual(list(self.agent.units.values()), ["rollback"])
 
     def test_lost_disable_reply_is_reconciled_from_disabled_state(self):
         self.agent.fail_disable = True

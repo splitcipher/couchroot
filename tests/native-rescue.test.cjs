@@ -228,9 +228,26 @@ test('inspection is read-only and retirement races remain unknown', async () => 
     run({
       request,
       workerPid: 1234,
-      bootId: '10000000-0000-4000-8000-000000000001',
+      bootId: '00000000-0000-4000-8000-000000000002',
       execute: async () => assert.fail('must not execute'),
     }),
     (error) => error.outcome === 'rejected'
   );
+});
+
+test('paired switches check the rollback at admission and delayed execution', async () => {
+  const rollback = fixture().plan;
+  const plan = {...rollback, tag:'e'.repeat(32), expected:rollback.target,
+    target:rollback.expected, delay_seconds:10, rollback};
+  const request = {...fixture(), action:'arm', plan, plan_sha256:hash(json(plan))};
+  validateRequest(request, 'qn90a');
+  await run({request, workerPid:1234, bootId:plan.boot_id, execute:async command => {
+    assert.equal(command.split('deadline=$(systemctl show -p NextElapseUSecMonotonic').length - 1, 1);
+    assert.equal(command.split('deadline=$$(systemctl show -p NextElapseUSecMonotonic').length - 1, 1);
+    assert.ok(command.includes('$${deadline#NextElapseUSecMonotonic=}'));
+    assert.ok(command.includes(hash(json(rollback, true))));
+    assert.ok(command.includes('($1 + 40)'));
+    assert.ok(command.includes('($$1 + 30)'));
+    return {exit_code:0, timed_out:false, stdout:'NATIVE_RESCUE_ARMED\n', stderr:''};
+  }});
 });
