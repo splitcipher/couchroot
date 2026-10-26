@@ -13,6 +13,7 @@ test('full journal archives before next command, retains uncertain requests and 
 test('manual archive requires matching snapshot, and never discards pending records',()=>fixture(200,({file,seed})=>{
  const j=new Journal(file),before=j.digest();assert.throws(()=>j.archive('0'.repeat(64)),/changed/);assert.equal(j.rows.length,200);
  const result=j.archive(before);assert.equal(result.archived_entries,100);assert.equal(result.retained_entries,100);assert.equal(result.sha256,j.digest());assert.equal(j.archive(j.digest()).archived_entries,0);
+ assert.equal(j.find(seed[0].id).archived,true);assert.equal(j.find(seed.at(-1).id).archived,false);assert.equal(j.find('missing-request-0001'),null);
  const pending=seed.map(r=>({...r,state:'submitted'}));fs.writeFileSync(file,JSON.stringify(pending));const p=new Journal(file);assert.equal(p.archive().archived_entries,0);assert.equal(p.rows.length,200);
 }));
 test('full unfinished journal refuses new command without removing evidence',()=>fixture(1000,({file,seed})=>{

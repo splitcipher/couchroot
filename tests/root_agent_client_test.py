@@ -11,6 +11,23 @@ client=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(client)
 
 class RootAgentClientTests(unittest.TestCase):
+    def test_audit_export_reconciliation_and_retirement_are_exact(self):
+        with patch.object(client,'request',return_value={'ok':True}) as request:
+            self.assertTrue(client.audit_export({},4,2)['ok'])
+            self.assertEqual(request.call_args.args,({},'GET','/v1/audit?after=4&limit=2'))
+            self.assertTrue(client.request_status({},'audit-request-0001')['ok'])
+            self.assertEqual(request.call_args.args,({},'GET','/v1/requests/audit-request-0001'))
+            self.assertTrue(client.audit_retire({},'a'*64,7,4,'audit-retirement-0001')['ok'])
+            self.assertEqual(request.call_args.args,({},'POST','/v1/audit/retire',{'id':'audit-retirement-0001','expected_head_sha256':'a'*64,'expected_sequence':7,'through_sequence':4}))
+        with patch.object(client,'request') as request:
+            for after,limit in [(-1,10),(0,0),(0,501)]:
+                with self.assertRaises(ValueError):client.audit_export({},after,limit)
+            with self.assertRaises(ValueError):client.request_status({},'short')
+            with self.assertRaises(ValueError):client.audit_retire({},'bad',7,4,'audit-retirement-0001')
+            with self.assertRaises(ValueError):client.audit_retire({},'a'*64,7,0,'audit-retirement-0001')
+            with self.assertRaises(ValueError):client.audit_retire({},'a'*64,3,4,'audit-retirement-0001')
+            request.assert_not_called()
+
     def test_observer_probe_binds_request_and_manifest_without_retry(self):
         with patch.object(client,'request',return_value={'verified':True}) as request:
             self.assertTrue(client.probe_observer({},'a'*64,'observer-request-001')['verified'])
