@@ -174,8 +174,7 @@ The owner confirmed Hub launch, directional navigation, app launch/return, and
 Samsung Home fallback worked on both models. S90D also returned from standby
 with working Hub navigation. Authenticated post-standby checks verified agent
 readiness, loopback, disabled public shell, and no pending setup/SDK/native work.
-Controlled-restart and QN90A power-loss checks remain in progress; software
-readiness alone is not evidence of visible startup or navigation.
+Software readiness alone is not evidence of visible startup or navigation.
 
 An S90D paired network-remote Power hold entered standby without changing the
 boot ID. A separate wake command restored the reported on state and ready agent.
@@ -194,4 +193,15 @@ and no pending setup/SDK/native work. No manual agent launch or recovery was use
 The endpoint initially refused connections during startup. A first read-only SDK
 survey was rejected by the readiness gate; after readiness settled, a fresh
 survey completed and all 12 post-power-loss checks passed. Raw attempts remain
-private. Post-power-loss navigation awaits separate owner confirmation.
+private. The owner subsequently confirmed post-power-loss Hub navigation works.
+
+QN90A also passed all 12 authenticated post-power-loss checks, including a new
+boot, enabled/connected/root-worker readiness, live SDK loopback, disabled public
+shell, and no pending work. The owner observed Live TV at startup; pressing Home
+opened Hub and all navigation worked. The owner reports this startup behavior
+predates these changes and explicitly deferred its repair. Automatic Hub launch
+on QN90A is therefore not a pass and is outside the remaining repair scope.
+
+Both models have now demonstrated agent recovery from actual AC loss. Separate
+controlled-restart qualification remains unverified; QN90A standby/wake is the
+remaining physical observation. Neither is inferred from the power-loss passes.
