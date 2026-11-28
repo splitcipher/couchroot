@@ -451,7 +451,7 @@ def plan(profile, choices, state, ledger=None):
     p = Plan(device)
     for c in want:
         p.states[c] = "already correct"
-        p.reasons[c] = profile["reasons"][c]
+        p.reasons[c] = profile["reasons"].get(c, "")
     ledger = ledger or {}
     overrides = ledger.get("files", {})
 
@@ -789,6 +789,56 @@ def plan(profile, choices, state, ledger=None):
             path=PREFS,
             before_hash=state["files"].get(PREFS),
         )
+    if "ad-markers" in want:
+        if device != "qn90a":
+            p.unsupported("ad-markers", "ad-markers is QN90A-only")
+        else:
+            from . import qn90a_markers
+
+            if profile.get("firmware") != qn90a_markers.FIRMWARE:
+                p.unsupported(
+                    "ad-markers",
+                    "QN90A ad-markers are pinned to " + qn90a_markers.FIRMWARE,
+                )
+            else:
+                pending_markers = []
+                blocked = False
+                for fam in sorted(qn90a_markers.FAMILIES):
+                    spec = qn90a_markers.FAMILIES[fam]
+                    unit_bad = [
+                        unit_path
+                        for unit_path, expected_sha in sorted(spec["units"].items())
+                        if state["files"].get(unit_path) != expected_sha
+                    ]
+                    if unit_bad:
+                        p.unsupported(
+                            "ad-markers",
+                            "Reviewed unit file hash mismatch: " + ", ".join(unit_bad),
+                        )
+                        blocked = True
+                        continue
+                    marker_path = spec["marker"]
+                    current = state["files"].get(marker_path)
+                    expected = qn90a_markers.marker_sha256(fam)
+                    if current not in (None, expected):
+                        p.unsupported(
+                            "ad-markers",
+                            "Foreign, unreadable, or symlink file at marker: "
+                            + marker_path,
+                        )
+                        blocked = True
+                        continue
+                    pending_markers.append((fam, marker_path, current, expected))
+                if not blocked:
+                    for fam, marker_path, current, expected in pending_markers:
+                        p.add(
+                            "ad-markers",
+                            "marker",
+                            current,
+                            expected,
+                            family=fam,
+                            path=marker_path,
+                        )
     if "cleanup" in want:
         for pkg in profile["cleanup"]:
             if pkg in choices["keep"] or pkg not in choices["remove"]:
@@ -849,6 +899,7 @@ def order_actions(p):
         "setting": 5,
         "home_operation": 5,
         "cache": 6,
+        "marker": 7,
         "uninstall": 9,
     }
     p.actions.sort(

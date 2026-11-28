@@ -335,6 +335,12 @@ def paths(device):
             f"/opt/usr/apps/MiniHubBoot/bin/{name}"
             for name in ("Boot.dll", "Boot.deps.json", "Boot.runtimeconfig.json")
         ]
+        from .qn90a_markers import FAMILIES as AD_MARKER_FAMILIES
+
+        for fam in sorted(AD_MARKER_FAMILIES):
+            spec = AD_MARKER_FAMILIES[fam]
+            files.append(spec["marker"])
+            files.extend(sorted(spec["units"]))
     else:
         files += [
             CACHE,
@@ -580,7 +586,10 @@ class Transport:
         for name in ("packages", "apps", "dependencies", "home_operation"):
             queries[name] = table_query(name)
         if self.profile["id"] == "qn90a":
+            from .qn90a_markers import ad_marker_units_probe
+
             queries["native_startup_owner"] = native_startup_owner_probe()
+            queries["ad_marker_units"] = ad_marker_units_probe()
             for name in ("key_filter", "task_filter", "managed_app", "catalog"):
                 queries[name] = table_query(name)
         optional = json.loads(
@@ -594,8 +603,11 @@ class Transport:
         snapshot_paths = paths(self.profile["id"])
         for n, path in enumerate(snapshot_paths):
             queries["file" + str(n)] = (
-                f"if test -L {Q(path)}; then echo SYMLINK; elif test -r {Q(path)}; then sha256sum {Q(path)}; "
-                f"elif test -e {Q(path)}; then echo UNREADABLE; else echo ABSENT; fi"
+                f"if test -L {Q(path)}; then echo SYMLINK; "
+                f"elif test -f {Q(path)} && test -r {Q(path)}; then sha256sum {Q(path)}; "
+                f"elif test -f {Q(path)}; then echo UNREADABLE; "
+                f"elif test -e {Q(path)}; then echo NON_REGULAR; "
+                f"else echo ABSENT; fi"
             )
         queries["preferences"] = (
             f"if test -r {Q(PREFS)}; then cat {Q(PREFS)}; elif test -e {Q(PREFS)}; then exit 4; fi"
@@ -644,8 +656,11 @@ class Transport:
             row[0] == "MiniRoot01" for row in state.get("packages", [])
         )
         if self.profile["id"] == "qn90a":
+            from .qn90a_markers import parse_ad_marker_units
+
             # Treat unavailable/malformed service state as unknown, not absent.
             state["native_startup_owner"] = decode_native_startup_owner(blocks["native_startup_owner"])
+            state["ad_marker_units"] = parse_ad_marker_units(blocks["ad_marker_units"])
         for n, path in enumerate(snapshot_paths):
             value = blocks["file" + str(n)]
             state["files"][path] = None if value == "ABSENT" else value.split()[0]
@@ -686,8 +701,34 @@ class Transport:
             queries = {}
             for number, path in enumerate(unreadable):
                 queries["hash" + str(number)] = (
-                    f"if test -L {Q(path)}; then echo SYMLINK; elif test -f {Q(path)}; then sha256sum {Q(path)}; else echo ABSENT; fi"
+                    f"if test -L {Q(path)}; then echo SYMLINK; "
+                    f"elif test -f {Q(path)}; then sha256sum {Q(path)}; "
+                    f"elif test -e {Q(path)}; then echo NON_REGULAR; "
+                    f"else echo ABSENT; fi"
                 )
+            reprobe_ad_units = False
+            if self.profile["id"] == "qn90a":
+                from .qn90a_markers import (
+                    FAMILIES as AD_MARKER_FAMILIES,
+                    ad_marker_units_probe,
+                    parse_ad_marker_units,
+                )
+
+                expected_svcs = [
+                    svc
+                    for fam in sorted(AD_MARKER_FAMILIES)
+                    for svc in AD_MARKER_FAMILIES[fam]["service_names"]
+                ]
+                cur_units = state.get("ad_marker_units") or {}
+                if any(
+                    not (
+                        isinstance(cur_units.get(svc), dict)
+                        and {"condition", "active", "pid"} <= cur_units[svc].keys()
+                    )
+                    for svc in expected_svcs
+                ):
+                    reprobe_ad_units = True
+                    queries["ad_marker_units"] = ad_marker_units_probe()
             protected = {
                 name: path for name, path in diagnostics.items() if not state[name]
             }
@@ -705,11 +746,15 @@ class Transport:
             for number, path in enumerate(unreadable):
                 words = values["hash" + str(number)].strip().split()
                 value = words[0] if words else ""
-                if value not in ("ABSENT", "SYMLINK") and not re.fullmatch(
+                if value not in ("ABSENT", "SYMLINK", "NON_REGULAR") and not re.fullmatch(
                     "[a-f0-9]{64}", value
                 ):
                     raise Refused("Privileged checksum unavailable: " + path)
                 state["files"][path] = None if value == "ABSENT" else value
+            if reprobe_ad_units:
+                state["ad_marker_units"] = parse_ad_marker_units(
+                    values["ad_marker_units"]
+                )
             for name in protected:
                 state[name] = (
                     values[name]

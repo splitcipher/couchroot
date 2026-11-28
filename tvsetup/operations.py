@@ -109,7 +109,7 @@ def observed(action, state):
                 else None
             )
         return {p: state["files"].get(p) for p in action.after}
-    if kind in ("file", "cache", "pairing"):
+    if kind in ("file", "cache", "pairing", "marker"):
         return state["files"].get(opts["path"])
     if kind == "preferences":
         return state["preferences"]
@@ -155,11 +155,31 @@ class Driver:
             'set -eu\n! ps -eo comm | grep -E "^(pkgcmd|pkgmgr|wrt-installer|wgt-installer)$"\n'
         )
 
+    def _validate_marker_action(self, action):
+        from . import qn90a_markers
+
+        if self.profile["id"] != "qn90a":
+            raise Refused("ad-markers is QN90A-only")
+        fam = action.options.get("family")
+        if fam not in qn90a_markers.FAMILIES:
+            raise Refused("Unreviewed QN90A marker family: " + str(fam))
+        expected_path = qn90a_markers.FAMILIES[fam]["marker"]
+        expected_sha = qn90a_markers.marker_sha256(fam)
+        if action.options.get("path") != expected_path or action.after != expected_sha:
+            raise Refused("Marker action parameters do not match reviewed family")
+        if action.before is not None:
+            raise Refused("Marker action requires absent initial marker")
+        return qn90a_markers, fam, expected_path, expected_sha
+
     def prepare(self, action):
         """Local builds and signature verification happen before any target mutation."""
         info = {}
         if action.options.get("artifact") == "legacy-disable":
             legacy_action(self.profile, action)
+            return info
+        if action.kind == "marker":
+            _, fam, _, expected_sha = self._validate_marker_action(action)
+            info.update(family=fam, marker_sha256=expected_sha)
             return info
         if action.kind == "package":
             path, members = self.builder.package(action)
@@ -357,6 +377,10 @@ class Driver:
                 script += f'test ! -L {Q(data)}\npaths={Q(" ".join(paths))}\nif test -d {Q(data)}; then paths="$paths {data.lstrip("/")}"; fi\ntar -cf {Q(where + "/installed-files.tar")} -C / $paths\ntar -tf {Q(where + "/installed-files.tar")} >/dev/null\n'
                 info["installed_file_archive"] = where + "/installed-files.tar"
             info["database_backup"] = backup
+        elif action.kind == "marker":
+            qn90a_markers, fam, path, _ = self._validate_marker_action(action)
+            script += qn90a_markers.guard_script(fam) + hash_guard(path, action.before)
+            info["original_marker"] = action.before
         else:
             # Settings are captured as typed values, including the native owner assignment.
             info["original_value"] = action.before
@@ -543,6 +567,9 @@ class Driver:
                 + f"mv {Q(temporary)} {Q(path)}\nsystemctl daemon-reload\n"
             )
             self.tv.root(script, namespace=True)
+        elif kind == "marker":
+            qn90a_markers, fam, _, _ = self._validate_marker_action(action)
+            self.tv.root(qn90a_markers.apply_script(fam))
         elif kind == "uninstall":
             pkg = action.options["package"]
             status, error = cleanup_eligibility(self.profile, state, pkg)
@@ -681,6 +708,9 @@ class Driver:
             )
         elif action.kind == "home_operation":
             self.control_call("home", "", action.after, action.before)
+        elif action.kind == "marker":
+            qn90a_markers, fam, _, _ = self._validate_marker_action(action)
+            self.tv.root(qn90a_markers.remove_script(fam))
         elif action.kind == "package":
             pkg = action.options["package"]
             rows = [r for r in state["packages"] if r[0] == pkg]

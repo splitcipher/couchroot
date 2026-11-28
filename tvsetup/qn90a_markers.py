@@ -6,7 +6,11 @@ files, or removing packages. Every apply and remove checks firmware identity,
 ancestor non-symlink directories, exact unit-file SHA-256 hashes, and exact
 owned marker bytes.
 
-    python -m tvsetup.qn90a_markers plan|apply|remove|status [--family advertising|canalysis]
+All mutations run exclusively through ``bin/tv-setup --components ad-markers``
+and ``bin/tv-setup rollback`` so they share the single setup journal, lock,
+transport binding, and recovery path. The standalone CLI is read-only:
+
+    python -m tvsetup.qn90a_markers plan|status [--family advertising|canalysis]
 """
 
 import argparse
@@ -19,14 +23,13 @@ import uuid
 from pathlib import Path
 
 from . import early_hook as hook
-from .common import STATE, Refused, atomic_json, lock, read_json
+from .common import STATE, Refused, lock
 
 Q = shlex.quote
 FIRMWARE = json.loads((Path(__file__).parent / "profiles/qn90a.json").read_text())[
     "firmware"
 ]
 MARKER_DIR = "/opt/usr/share/systemd/system"
-VALID_PHASES = ("submitted", "uncertain", "completed", "refused")
 
 # Reviewed 2310.0 families strictly classified as advertising or content
 # recognition (ACR), each verified to have an existing vendor ConditionPathExists
@@ -241,68 +244,56 @@ def plan_doc(families):
     }
 
 
-def _load_ledger(path):
-    path = Path(path)
-    if not path.exists():
-        return {"history": []}
-    raw = read_json(path)
-    if not isinstance(raw, dict) or "history" not in raw:
-        raise Refused("Corrupt qn90a-markers ledger; inspect before mutating")
-    history = raw["history"]
-    if not isinstance(history, list):
-        raise Refused("Corrupt qn90a-markers ledger history; inspect before mutating")
-    for entry in history:
-        if not isinstance(entry, dict) or entry.get("phase") not in VALID_PHASES:
-            raise Refused(
-                "Corrupt qn90a-markers ledger entry; inspect before mutating"
-            )
-    return raw
+def ad_marker_units_probe():
+    """Read-only systemd state query for every service gated by FAMILIES."""
+    services = [
+        svc
+        for fam in sorted(FAMILIES)
+        for svc in FAMILIES[fam]["service_names"]
+    ]
+    lines = []
+    for svc in services:
+        lines.append(
+            f"printf 'UNIT:%s\\n' {Q(svc)}; "
+            f"systemctl show -p ActiveState -p SubState -p ConditionResult -p MainPID {Q(svc)} 2>/dev/null || true"
+        )
+    return "\n".join(lines)
 
 
-def _preflight_script(action, families, *, paths_by_family=None):
-    """Combined read-only guard for all selected families before any mutation."""
-    if action not in ("apply", "remove"):
-        raise Refused("Unsupported preflight action: " + str(action))
-    parts = []
-    for fam in families:
-        overrides = (paths_by_family or {}).get(fam)
-        resolved = _resolve_paths(fam, overrides)
-        marker = resolved["marker"]
-        staging = marker + ".couchroot-new"
-        digest = marker_sha256(fam)
-        parts.append(guard_script(fam, paths=overrides))
-        parts.append(f"test ! -L {Q(marker)}\n")
-        if action == "apply":
-            parts.append(
-                f"if test -e {Q(marker)}; then\n"
-                + hook.expect(marker, digest)
-                + f"test \"$(stat -c '%a:%u:%g' {Q(marker)})\" = 644:0:0\n"
-                + "else\n"
-                + f"test ! -e {Q(staging)}\n"
-                + f"test ! -L {Q(staging)}\n"
-                + "fi\n"
-            )
-        elif action == "remove":
-            parts.append(
-                f"if test -e {Q(marker)}; then\n"
-                + hook.expect(marker, digest)
-                + "fi\n"
-            )
-    return "".join(parts)
+def parse_ad_marker_units(text):
+    """Parse ``ad_marker_units_probe()`` key=value output into per-service dicts."""
+    result = {}
+    current = None
+    mapping = {
+        "ActiveState": "active",
+        "SubState": "sub",
+        "ConditionResult": "condition",
+        "MainPID": "pid",
+    }
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if line.startswith("UNIT:"):
+            current = line.split(":", 1)[1].strip()
+            if current:
+                result[current] = {}
+        elif current and "=" in line:
+            k, v = line.split("=", 1)
+            if k in mapping:
+                result[current][mapping[k]] = v.strip()
+    return result
 
 
 def main(argv=None, *, state_dir=None, connector=None, profile_loader=None):
+    """Read-only inspection CLI; mutations run exclusively through bin/tv-setup."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("plan", "apply", "remove", "status"))
+    parser.add_argument("action", choices=("plan", "status"))
     parser.add_argument(
         "--family",
         action="append",
         choices=sorted(FAMILIES),
-        help="Reviewed marker family (may be repeated; defaults to all for plan/status).",
+        help="Reviewed marker family (may be repeated; defaults to all).",
     )
     args = parser.parse_args(argv)
-    if args.action in ("apply", "remove") and not args.family:
-        raise Refused(args.action + " requires at least one --family")
     families = list(dict.fromkeys(args.family or sorted(FAMILIES)))
     doc = plan_doc(families)
     if args.action == "plan":
@@ -326,56 +317,14 @@ def main(argv=None, *, state_dir=None, connector=None, profile_loader=None):
         profile = profile_loader()
         if profile.get("firmware") != FIRMWARE:
             raise Refused("QN90A markers are pinned to " + FIRMWARE)
-        # Validate ledger BEFORE opening any device transport on mutating runs.
-        ledger = None
-        if args.action in ("apply", "remove"):
-            ledger = _load_ledger(folder / "ledger.json")
-            unresolved = [
-                e for e in ledger["history"] if e["phase"] not in ("completed", "refused")
-            ]
-            if unresolved:
-                raise Refused(
-                    "Unresolved qn90a-markers entry in ledger; run status and reconcile before mutating"
-                )
         stamp = (
             time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
             + "-"
             + uuid.uuid4().hex[:8]
         )
-        with connector(profile, folder / (args.action + "-" + stamp)) as tv:
-            if args.action == "status":
-                print(tv.root_reads({"status": status_script(families)})["status"])
-                return 0
-            # Pre-validate all selected families read-only before mutating any.
-            if len(families) > 1:
-                tv.root_reads({"preflight": _preflight_script(args.action, families)})
-            for fam in families:
-                entry = {
-                    "at": stamp,
-                    "action": args.action,
-                    "family": fam,
-                    "marker": FAMILIES[fam]["marker"],
-                    "marker_sha256": marker_sha256(fam),
-                    "phase": "submitted",
-                }
-                ledger["history"].append(entry)
-                atomic_json(folder / "ledger.json", ledger)
-                try:
-                    tv.root(
-                        apply_script(fam)
-                        if args.action == "apply"
-                        else remove_script(fam)
-                    )
-                except BaseException:
-                    # Any mutation failure over SSH/SDB leaves unknown remote state
-                    # until reconciled with read-only status.
-                    entry["phase"] = "uncertain"
-                    atomic_json(folder / "ledger.json", ledger)
-                    raise
-                entry["phase"] = "completed"
-                atomic_json(folder / "ledger.json", ledger)
-    print(args.action, ",".join(families))
-    return 0
+        with connector(profile, folder / ("status-" + stamp)) as tv:
+            print(tv.root_reads({"status": status_script(families)})["status"])
+            return 0
 
 
 if __name__ == "__main__":

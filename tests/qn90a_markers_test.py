@@ -257,52 +257,26 @@ class Qn90aMarkersTest(unittest.TestCase):
         self.assertNotEqual(res_sym.returncode, 0)
         self.assertEqual(list(target_dir.iterdir()), [])
 
-    def test_preflight_script_behavioral_apply_and_remove(self):
-        p_by_fam = {
-            "advertising": self._paths("advertising"),
-            "canalysis": self._paths("canalysis"),
-        }
-        # Clean state passes both apply and remove preflights.
+    def test_ad_marker_units_probe_and_parser(self):
+        probe = markers.ad_marker_units_probe()
+        self.assertIn("adagent-service.service", probe)
+        self.assertIn("pisa-service.service", probe)
+        self.assertIn("canalysis-service.service", probe)
+        sample = (
+            "UNIT:adagent-service.service\n"
+            "MainPID=0\nActiveState=inactive\nSubState=dead\nConditionResult=no\n"
+            "UNIT:pisa-service.service\n"
+            "MainPID=2419\nActiveState=active\nSubState=running\nConditionResult=yes\n"
+            "UNIT:canalysis-service.service\n"
+            "MainPID=0\nActiveState=inactive\nSubState=dead\nConditionResult=no\n"
+        )
+        parsed = markers.parse_ad_marker_units(sample)
         self.assertEqual(
-            self._run(markers._preflight_script("apply", ["advertising", "canalysis"], paths_by_family=p_by_fam)).returncode,
-            0,
+            parsed["adagent-service.service"],
+            {"pid": "0", "active": "inactive", "sub": "dead", "condition": "no"},
         )
-        self.assertEqual(
-            self._run(markers._preflight_script("remove", ["advertising", "canalysis"], paths_by_family=p_by_fam)).returncode,
-            0,
-        )
-        # Leftover staging file on family 2 fails apply preflight.
-        staging2 = Path(p_by_fam["canalysis"]["marker"] + ".couchroot-new")
-        staging2.write_text("stale")
-        self.assertNotEqual(
-            self._run(markers._preflight_script("apply", ["advertising", "canalysis"], paths_by_family=p_by_fam)).returncode,
-            0,
-        )
-        staging2.unlink()
-        # Foreign marker on family 2 fails both apply and remove preflights.
-        m2 = Path(p_by_fam["canalysis"]["marker"])
-        m2.write_text("foreign")
-        self.assertNotEqual(
-            self._run(markers._preflight_script("apply", ["advertising", "canalysis"], paths_by_family=p_by_fam)).returncode,
-            0,
-        )
-        self.assertNotEqual(
-            self._run(markers._preflight_script("remove", ["advertising", "canalysis"], paths_by_family=p_by_fam)).returncode,
-            0,
-        )
-        m2.unlink()
-        # Applied owned marker with wrong mode fails apply preflight.
-        self.assertEqual(self._run(markers.apply_script("canalysis", paths=p_by_fam["canalysis"])).returncode, 0)
-        m2.chmod(0o600)
-        self.assertNotEqual(
-            self._run(markers._preflight_script("apply", ["advertising", "canalysis"], paths_by_family=p_by_fam)).returncode,
-            0,
-        )
-        m2.chmod(0o644)
-        self.assertEqual(
-            self._run(markers._preflight_script("apply", ["advertising", "canalysis"], paths_by_family=p_by_fam)).returncode,
-            0,
-        )
+        self.assertEqual(parsed["pisa-service.service"]["pid"], "2419")
+        self.assertEqual(parsed["canalysis-service.service"]["condition"], "no")
 
     def test_early_hook_digest_mode_and_path_validation(self):
         with self.assertRaises(ValueError):
@@ -335,18 +309,11 @@ class Qn90aMarkersTest(unittest.TestCase):
         res2 = self._run(markers.status_script("advertising", paths_by_family={"advertising": p_adv}))
         self.assertIn("marker=" + markers.marker_sha256("advertising"), res2.stdout)
 
-    def test_main_cli_ledger_guards_preflight_and_uncertain_failure(self):
+    def test_main_cli_is_read_only_plan_and_status(self):
         state = self.tmp / "state"
-        (state / "qn90a-markers").mkdir(parents=True)
-        (state / "qn90a-markers/ledger.json").write_text("[]")
         seen_cmds = []
-        connect_calls = [0]
 
         class FakeTV:
-            def __init__(self, fail_root=False, fail_preflight=False):
-                self.fail_root = fail_root
-                self.fail_preflight = fail_preflight
-
             def __enter__(self):
                 return self
 
@@ -355,95 +322,23 @@ class Qn90aMarkersTest(unittest.TestCase):
 
             def root_reads(self, queries):
                 seen_cmds.append(("reads", sorted(queries)))
-                if self.fail_preflight and "preflight" in queries:
-                    raise Refused("preflight guard failed")
                 return {k: "ok" for k in queries}
 
-            def root(self, script):
-                seen_cmds.append(("root", script))
-                if self.fail_root:
-                    raise Refused("Operation interrupted or timed out")
-                return ""
-
         loader = lambda: {"firmware": markers.FIRMWARE}
+        conn = lambda p, d: FakeTV()
 
-        def make_conn(**kw):
-            def _conn(p, d):
-                connect_calls[0] += 1
-                return FakeTV(**kw)
-            return _conn
-
-        # Corrupt ledger must NOT block read-only status!
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = markers.main(["status"], state_dir=state, connector=make_conn(), profile_loader=loader)
+            rc = markers.main(["status"], state_dir=state, connector=conn, profile_loader=loader)
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue().strip(), "ok")
+        self.assertEqual(seen_cmds, [("reads", ["status"])])
 
-        # Corrupt ledgers ([], null, {}, unknown phase) MUST block apply BEFORE connecting.
-        for bad_json in ("[]", "null", "{}", json.dumps({"history": [{"phase": "weird"}]})):
-            (state / "qn90a-markers/ledger.json").write_text(bad_json)
-            connect_calls[0] = 0
-            with self.assertRaisesRegex(Refused, "Corrupt"):
-                markers.main(["apply", "--family", "advertising"], state_dir=state, connector=make_conn(), profile_loader=loader)
-            self.assertEqual(connect_calls[0], 0)
-
-        # Missing --family on apply/remove refused.
-        for act in ("apply", "remove"):
-            with self.assertRaisesRegex(Refused, "requires at least one --family"):
-                markers.main([act], state_dir=state, connector=make_conn(), profile_loader=loader)
-
-        # Clean ledger + multi-family preflight failure prevents mutating family 1.
-        (state / "qn90a-markers/ledger.json").unlink()
-        seen_cmds.clear()
-        with self.assertRaisesRegex(Refused, "preflight"):
-            markers.main(
-                ["apply", "--family", "advertising", "--family", "canalysis"],
-                state_dir=state,
-                connector=make_conn(fail_preflight=True),
-                profile_loader=loader,
-            )
-        self.assertEqual([c for c in seen_cmds if c[0] == "root"], [])
-
-        # Timeout/Refused during tv.root marks ledger "uncertain" and blocks next run before connecting!
-        with self.assertRaisesRegex(Refused, "timed out"):
-            markers.main(
-                ["apply", "--family", "advertising"],
-                state_dir=state,
-                connector=make_conn(fail_root=True),
-                profile_loader=loader,
-            )
-        ledger = json.loads((state / "qn90a-markers/ledger.json").read_text())
-        self.assertEqual(ledger["history"][-1]["phase"], "uncertain")
-        connect_calls[0] = 0
-        with self.assertRaisesRegex(Refused, "Unresolved"):
-            markers.main(["remove", "--family", "advertising"], state_dir=state, connector=make_conn(), profile_loader=loader)
-        self.assertEqual(connect_calls[0], 0)
-
-        # Fresh ledger + successful multi-family apply + remove + plan CLI.
-        (state / "qn90a-markers/ledger.json").unlink()
-        seen_cmds.clear()
-        with contextlib.redirect_stdout(io.StringIO()):
-            rc = markers.main(
-                ["apply", "--family", "advertising", "--family", "canalysis", "--family", "advertising"],
-                state_dir=state,
-                connector=make_conn(),
-                profile_loader=loader,
-            )
-        self.assertEqual(rc, 0)
-        self.assertEqual(seen_cmds[0], ("reads", ["preflight"]))
-        self.assertEqual(len([c for c in seen_cmds if c[0] == "root"]), 2)
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(
-                markers.main(["remove", "--family", "advertising"], state_dir=state, connector=make_conn(), profile_loader=loader),
-                0,
-            )
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(markers.main(["plan"]), 0)
 
-        # Wrong profile firmware refused.
         with self.assertRaisesRegex(Refused, "pinned"):
-            markers.main(["status"], state_dir=state, connector=make_conn(), profile_loader=lambda: {"firmware": "T-OTHER-1.0"})
+            markers.main(["status"], state_dir=state, connector=conn, profile_loader=lambda: {"firmware": "T-OTHER-1.0"})
 
     def test_unknown_family_and_path_traversal_refused(self):
         with self.assertRaises(Refused):

@@ -88,7 +88,8 @@
     "airplay": "Use both reviewed idle AirPlay return rules.",
     "startup": "Signed welcome-process relay \u2192 Hub \u2192 telemetry relay \u2192 service.",
     "splash": "Keep Samsung\u2019s splash; no S90D splash patch.",
-    "screensaver": "Hub-owned five-minute Asteroids timer; no global timeout or memory patch."
+    "screensaver": "Hub-owned five-minute Asteroids timer; no global timeout or memory patch.",
+    "ad-markers": "Opt-in vendor ConditionPathExists markers exclude reviewed advertising (adagent/pisa) and ACR (canalysis) daemons without masking units."
   },
   "saver_generated": {
     "core.js": "71792139740993be74a4f7a6c124fc9916f47bde6dbdfa4bb7e1bfdfac55b56a",

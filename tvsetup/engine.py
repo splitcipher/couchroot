@@ -564,7 +564,7 @@ class Engine:
             a = Action(**row["action"])
             if a.kind == "package":
                 files.update(a.after)
-            elif a.kind in ("file", "cache"):
+            elif a.kind in ("file", "cache", "marker"):
                 files[a.options["path"]] = a.after
         sources = {
             p: component_revision(artifact_group(p)) for p in files if artifact_group(p)

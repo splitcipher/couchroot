@@ -316,6 +316,47 @@ def verification(profile_value, state, components=None):
             and "resume=True" in text
         ):
             results["startup"] = "native splash acknowledged Hub resume on current boot"
+    if (
+        profile_value["id"] == "qn90a"
+        and components is not None
+        and "ad-markers" in components
+    ):
+        from . import qn90a_markers
+
+        all_installed = all(
+            state.get("files", {}).get(spec["marker"])
+            == qn90a_markers.marker_sha256(fam)
+            for fam, spec in qn90a_markers.FAMILIES.items()
+        )
+        units = state.get("ad_marker_units") or {}
+        all_services = [
+            svc
+            for fam in sorted(qn90a_markers.FAMILIES)
+            for svc in qn90a_markers.FAMILIES[fam]["service_names"]
+        ]
+        probe_complete = bool(all_services) and all(
+            isinstance(units.get(svc), dict)
+            and {"condition", "active", "pid"} <= units[svc].keys()
+            for svc in all_services
+        )
+        all_excluded = probe_complete and all(
+            units[svc]["condition"] == "no"
+            and units[svc]["active"] == "inactive"
+            and units[svc]["pid"] == "0"
+            for svc in all_services
+        )
+        if not all_installed:
+            results["ad-markers"] = "ad/ACR markers not established"
+        elif not probe_complete:
+            results["ad-markers"] = "ad/ACR systemd exclusion status unavailable"
+        elif all_excluded:
+            results["ad-markers"] = (
+                "reviewed ad/ACR markers installed and gated services excluded on current boot"
+            )
+        else:
+            results["ad-markers"] = (
+                "reviewed ad/ACR markers installed; systemd exclusion not established (reboot required)"
+            )
     if components is not None:
         results = {k: v for k, v in results.items() if k in components}
     results["scope"] = (
