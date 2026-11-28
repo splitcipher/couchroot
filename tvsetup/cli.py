@@ -394,6 +394,10 @@ def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
     )
 
 
+SSH_ACTIVATE_SETTLE_SECONDS = 15.0
+SSH_ACTIVATE_POLL_SECONDS = 0.5
+
+
 def activate(driver, doc, path):
     doc["activation"] = "requesting"
     atomic_json(path, doc)
@@ -404,18 +408,34 @@ def activate(driver, doc, path):
         or driver.profile["id"] == "qn90a"
         or not (set(selected(driver.choices)) & {"startup", "splash", "screensaver"})
     ):
-        driver.tv.sdk(
-            "set -eu\napp_launcher -k MiniHub001.Hub || true\napp_launcher -s MiniHub001.Hub\n"
-        )
+        if isinstance(driver.tv, SshTransport):
+            driver.tv.launch_hub()
+        else:
+            driver.tv.sdk(
+                "set -eu\napp_launcher -k MiniHub001.Hub || true\napp_launcher -s MiniHub001.Hub\n"
+            )
     else:
         driver.tv.root("systemctl restart AT-HUB.service\n", namespace=True)
     if doc.get("scope") == "ui" and not isinstance(driver.tv, HubAgentTransport):
-        if (
-            driver.tv.snapshot()["settings"].get(
+        if isinstance(driver.tv, SshTransport):
+            deadline = time.monotonic() + SSH_ACTIVATE_SETTLE_SECONDS
+            foreground = ""
+            while True:
+                remaining = deadline - time.monotonic()
+                foreground = driver.tv.foreground_app(
+                    timeout=min(10.0, max(1.0, remaining))
+                )
+                if foreground == "MiniHub001.Hub":
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(SSH_ACTIVATE_POLL_SECONDS, remaining))
+        else:
+            foreground = driver.tv.snapshot()["settings"].get(
                 "memory/appfw/current_fullscreen_appid"
             )
-            != "MiniHub001.Hub"
-        ):
+        if foreground != "MiniHub001.Hub":
             raise Refused(
                 "Hub launch submitted but foreground not confirmed; inspect the TV before retrying"
             )

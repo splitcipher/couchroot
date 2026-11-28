@@ -143,6 +143,39 @@ class SshTransport(Transport):
         # evidence of what the SDK user may read.
         return self._execute(script, timeout)
 
+    def launch_hub(self):
+        """Restart Minimal Hub in the owner session context over root SSH (QN90A)."""
+        if self.profile["id"] != "qn90a":
+            raise Refused("SSH Hub activation is QN90A-only")
+        unit = "tv-setup-activate-" + uuid.uuid4().hex[:12]
+        cmd = (
+            "/usr/bin/app_launcher -k MiniHub001.Hub || true; "
+            "i=0; while [ $i -lt 10 ]; do "
+            "case \"$(/usr/bin/app_launcher -r MiniHub001.Hub 2>&1 || true)\" in "
+            "*\"result: running\"*) sleep 0.2; i=$((i+1));; *) break;; esac; done; "
+            "/usr/bin/app_launcher -s MiniHub001.Hub"
+        )
+        return self.root(
+            f"systemd-run --unit={unit} --service-type=oneshot "
+            "-p TimeoutStartSec=30s -p TimeoutStopSec=5s "
+            "-p User=5001 -p Group=100 -p SmackProcessLabel=User "
+            "--setenv=DBUS_SESSION_BUS_ADDRESS=kernel:path=/sys/fs/kdbus/5001-user/bus "
+            "--setenv=XDG_RUNTIME_DIR=/run/user/5001 "
+            f"/bin/sh -c {Q(cmd)}\n"
+        )
+
+    def foreground_app(self, timeout=10.0):
+        """Read current fullscreen app ID without full snapshot SQLite overhead."""
+        out = self._execute(
+            "vconftool get memory/appfw/current_fullscreen_appid 2>/dev/null || true\n",
+            timeout=max(1.0, float(timeout)),
+            label="read",
+        )
+        for line in out.splitlines():
+            if "value =" in line:
+                return line.split("value =", 1)[1].strip()
+        return ""
+
     def root(self, script, namespace=False, cleanup_index=None, *, json_reads=False):
         if cleanup_index is not None or json_reads:
             raise Refused("Allowlisted cleanup needs the managed SDK transport")

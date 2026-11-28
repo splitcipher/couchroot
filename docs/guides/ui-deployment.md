@@ -57,7 +57,10 @@ bin/deploy-ui verify --device qn90a
 No SDB session, Developer Mode host setting or root agent enrollment is needed.
 The host still runs UI tests, signs the WGT and checks device identity, then
 stages the signed package root-only, verifies its digest, makes it readable and
-installs it with the TV's own `pkgcmd`. Each SSH operation is one bounded
+installs it with the TV's own `pkgcmd`. With `--launch`, SSH runs `app_launcher`
+in the owner session (`User=5001`, owner kdbus/runtime env) and polls
+`memory/appfw/current_fullscreen_appid` for up to 15 s until Hub settles in the
+foreground before recording activation complete. Each SSH operation is one bounded
 invocation journalled before and after in private evidence and is never retried;
 a timeout or lost connection is an unknown outcome to inspect. The run journal
 records transport `ssh`, and `resume` or `rollback` refuses to continue over a

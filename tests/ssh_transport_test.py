@@ -134,6 +134,23 @@ class SshTransportTest(unittest.TestCase):
         os.environ[ssh_transport.ENV] = str(self.state); self.addCleanup(os.environ.pop, ssh_transport.ENV, None)
         self.assertIsInstance(ssh_transport.connect(PROFILE, self.dir / 'evidence2'), ssh_transport.SshTransport)
 
+    def test_launch_hub_and_foreground_app_run_through_ssh_transport(self):
+        sr = self.dir / 'bin' / 'systemd-run'
+        sr.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >"$FAKE_DIR/sr.args"\n')
+        sr.chmod(0o755)
+        vc = self.dir / 'bin' / 'vconftool'
+        vc.write_text('#!/bin/sh\necho "memory/appfw/current_fullscreen_appid, value = MiniHub001.Hub"\n')
+        vc.chmod(0o755)
+        tv = self.open()
+        tv.launch_hub()
+        args = (self.dir / 'sr.args').read_text()
+        self.assertIn('-p User=5001', args)
+        self.assertIn('/usr/bin/app_launcher -s MiniHub001.Hub', args)
+        self.assertEqual(tv.foreground_app(timeout=5), 'MiniHub001.Hub')
+        tv.profile = {**PROFILE, 'id': 's90d'}
+        with self.assertRaisesRegex(Refused, 'QN90A-only'):
+            tv.launch_hub()
+
 
 if __name__ == '__main__':
     unittest.main()

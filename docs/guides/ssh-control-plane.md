@@ -90,6 +90,12 @@ identity probe, runs the managed guard, and verifies UID `0`.
   no other installer is running, verify non-symlink parents, `0:0` ownership,
   and SHA-256, apply `0444` and Smack label `User`, re-verify SHA-256, and run
   `/usr/bin/pkgcmd`.
+- **Hub activation (`--launch` / `--activate`)**: submits one transient
+  `systemd-run` oneshot unit as UID `5001`, GID `100`, Smack label `User` with
+  the owner session D-Bus and `XDG_RUNTIME_DIR` environment so `app_launcher`
+  runs in the owner session. For UI deployments (`bin/deploy-ui --launch`), it
+  then polls `memory/appfw/current_fullscreen_appid` for up to 15 seconds until
+  Minimal Hub settles in the foreground.
 - **Credential redaction**: privileged reads omit raw stdout from per-command
   journal records and use the same pairing-credential redaction as the SDB
   worker.

@@ -96,6 +96,65 @@ class UIDeployTests(unittest.TestCase):
             cli.activate(driver, {'scope': 'ui'}, Path(tmp)/'journal.json')
             tv.launch_hub.assert_called_once_with()
 
+    def test_ui_ssh_launch_runs_in_owner_context_and_waits_for_foreground_settle(self):
+        from tvsetup.ssh_transport import SshTransport
+        with tempfile.TemporaryDirectory() as tmp:
+            tv = object.__new__(SshTransport)
+            tv.profile = profile('qn90a')
+            tv.root = Mock(return_value='')
+            tv.sdk = Mock(side_effect=AssertionError('SSH activate must not run bare app_launcher via sdk()'))
+            tv.snapshot = Mock(side_effect=AssertionError('SSH foreground poll must not run full snapshot()'))
+            # Simulate WRT cold startup taking two polls before Hub takes foreground.
+            tv.foreground_app = Mock(side_effect=['', '', 'MiniHub001.Hub'])
+            driver = SimpleNamespace(profile=profile('qn90a'), tv=tv)
+            j1 = Path(tmp)/'journal.json'
+            ticks = iter([0.0, 0.0, 0.1, 0.6, 0.7, 1.2])
+            with patch.object(cli.time, 'monotonic', side_effect=lambda: next(ticks, 1.5)), \
+                 patch.object(cli.time, 'sleep', return_value=None) as slp:
+                cli.activate(driver, {'scope': 'ui'}, j1)
+            tv.root.assert_called_once()
+            script = tv.root.call_args.args[0]
+            for token in (
+                'systemd-run', '--service-type=oneshot', '-p TimeoutStopSec=5s',
+                '-p User=5001', '-p Group=100', '-p SmackProcessLabel=User',
+                'DBUS_SESSION_BUS_ADDRESS=kernel:path=/sys/fs/kdbus/5001-user/bus',
+                'XDG_RUNTIME_DIR=/run/user/5001',
+                '/usr/bin/app_launcher -k MiniHub001.Hub',
+                '/usr/bin/app_launcher -r MiniHub001.Hub',
+                '/usr/bin/app_launcher -s MiniHub001.Hub',
+            ):
+                self.assertIn(token, script)
+            self.assertNotIn('--no-block', script)
+            self.assertEqual(tv.foreground_app.call_count, 3)
+            self.assertEqual(slp.call_count, 2)
+            self.assertIn('submitted', read_json(j1)['activation'])
+
+            # Deadline expiry without Hub foreground raises Refused without retrying launch.
+            tv.root.reset_mock()
+            tv.foreground_app = Mock(return_value='')
+            j2 = Path(tmp)/'journal2.json'
+            ticks2 = iter([0.0, 0.0, 0.5, 1.0, 20.0])
+            with patch.object(cli.time, 'monotonic', side_effect=lambda: next(ticks2, 20.0)), \
+                 patch.object(cli.time, 'sleep', return_value=None):
+                with self.assertRaisesRegex(Refused, 'foreground not confirmed'):
+                    cli.activate(driver, {'scope': 'ui'}, j2)
+            tv.root.assert_called_once()
+            self.assertEqual(read_json(j2)['activation'], 'requesting')
+
+            # Mid-poll Refused propagates without retrying launch_hub().
+            tv.root.reset_mock()
+            tv.foreground_app = Mock(side_effect=Refused('SSH read lost'))
+            with self.assertRaisesRegex(Refused, 'SSH read lost'):
+                cli.activate(driver, {'scope': 'ui'}, Path(tmp)/'journal3.json')
+            tv.root.assert_called_once()
+
+            # Setup-scope --activate on QN90A also uses launch_hub() without foreground polling.
+            tv.root.reset_mock()
+            tv.foreground_app = Mock(side_effect=AssertionError('setup scope does not poll foreground'))
+            driver_setup = SimpleNamespace(profile=profile('qn90a'), choices=resolve('qn90a'), tv=tv)
+            cli.activate(driver_setup, {'scope': 'setup'}, Path(tmp)/'journal4.json')
+            tv.root.assert_called_once()
+
     def test_full_setup_run_is_rejected_before_recovery_transport(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, 'STATE', Path(tmp)), patch.object(cli, 'load_site', return_value={}), patch.object(cli, 'configured_profile', return_value=profile('s90d')), patch.object(cli, 'binding', return_value='same'), patch.object(cli, 'Transport') as transport, contextlib.redirect_stderr(io.StringIO()):
             atomic_json(Path(tmp)/'runs/other/journal.json', {'device': 's90d', 'scope': 'setup'})
