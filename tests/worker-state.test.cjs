@@ -72,7 +72,8 @@ test('service startup passes private selection path and refuses legacy state bef
    './mqtt-lifecycle':require('../agent/service/mqtt-lifecycle'),
    './worker-state':{prepareWorkerState:input=>{assert.equal(input,'/opt/usr/home/owner/apps_rw/MiniRoot01/data');return prepareWorkerState(data);}},
    './agent':{createAgent:(_c,options)=>{calls.push(options.selectionFile);return agent;}},
-   './api':{createApi:()=>server}
+   './api':{createApi:()=>server},
+   './audit':{AuditLog:class{status(){return{healthy:true};}}}
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../agent/service/main.js'),'utf8'),{require:n=>{assert.ok(modules[n]);return modules[n];},process:proc,console:{error:()=>calls.push('error')},setInterval,clearInterval});
   if(legacy){assert.deepEqual(calls,['error']);assert.equal(proc.exitCode,1);}

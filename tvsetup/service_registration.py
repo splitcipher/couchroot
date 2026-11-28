@@ -1,4 +1,4 @@
-"""Fresh, read-only evidence for the one owned administration service.
+"""Registration evidence and post-install startup finalization for the agent.
 
 This is registration evidence, not process health or unattended boot acceptance.
 The generic two-column application inventory intentionally remains unchanged.
@@ -130,13 +130,13 @@ def parse_capture(text):
 
 
 def require_expected(state):
-    """Refuse readiness without fresh schema-1 evidence; never repair in a verifier."""
+    """Refuse readiness without fresh schema-1 evidence."""
     from .common import Refused
 
     record = state.get("agent_registration")
     if not isinstance(record, dict) or record.get("schema") != 1:
         raise Refused(
-            "Agent startup registration unknown; fresh schema-1 readback required (retain original journal checkout)"
+            "Agent startup registration unknown; fresh schema-1 readback required"
         )
     if (
         record.get("package"),
@@ -145,8 +145,62 @@ def require_expected(state):
         record.get("status"),
     ) != (PACKAGE, SERVICE, "observed", "expected"):
         raise Refused(
-            "Agent startup registration not verified; keep run pending and inspect fresh evidence; do not replay installation or automatically enable the service"
+            "Agent startup registration not verified; keep run pending and inspect fresh evidence"
         )
+
+
+def repair_command():
+    """Enable only the two manifest-owned flags on the exact enabled service row."""
+    q = shlex.quote
+    identity = (
+        f"a.app_id='{SERVICE}' AND a.package='{PACKAGE}' "
+        "AND a.app_component='svcapp' AND a.app_disable='false'"
+    )
+    known_flags = (
+        "a.app_onboot IN ('true','false') AND a.app_autorestart IN ('true','false')"
+    )
+    update_identity = identity.replace("a.", "")
+    update_flags = known_flags.replace("a.", "")
+    sql = "\n".join(
+        (
+            "BEGIN IMMEDIATE;",
+            "CREATE TEMP TABLE setup_registration_guard(ok INTEGER CHECK(ok=1));",
+            "INSERT INTO setup_registration_guard SELECT count(*)=1 "
+            "FROM package_app_info a JOIN package_info p ON p.package=a.package "
+            f"WHERE {identity} AND p.package_disable='false' AND {known_flags};",
+            "UPDATE package_app_info SET app_onboot='true',app_autorestart='true' "
+            f"WHERE {update_identity} AND {update_flags};",
+            "INSERT INTO setup_registration_guard SELECT changes()=1;",
+            "DROP TABLE setup_registration_guard;",
+            "COMMIT;",
+        )
+    )
+    return (
+        f"sqlite3 -bail -cmd '.timeout 2000' {q(PKG_DB)} {q(sql)}\n"
+        f"test \"$(sqlite3 -readonly {q(PKG_DB)} 'pragma quick_check;')\" = ok\n"
+    )
+
+
+def finalize_startup(tv):
+    """Repair Samsung's known flag reset, then require fresh expected readback.
+
+    Unknown schemas/values and intentionally disabled apps or packages are never
+    repaired. The package verifier still independently checks installed bytes.
+    """
+    from .common import Refused
+
+    record = parse_capture(tv.root(capture_command()))
+    if record.get("status") == "expected":
+        return record
+    if record.get("reason") != "startup_flags_disabled":
+        raise Refused(
+            "Agent startup registration is not a simple installer flag reset; "
+            "refusing automatic repair"
+        )
+    tv.root(repair_command())
+    record = parse_capture(tv.root(capture_command()))
+    require_expected({"agent_registration": record})
+    return record
 
 
 def verify_manifest_contract(manifest):

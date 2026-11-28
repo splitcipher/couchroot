@@ -3,7 +3,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tvsetup import autonomous_root_trial as trial
 from tvsetup.common import Refused, sha
@@ -166,6 +166,7 @@ class UpdatePreflightTests(unittest.TestCase):
         with (
             patch.object(trial, "lock"),
             patch.object(trial, "pending", return_value=[]),
+            patch("tvsetup.coordinator_start.credentials", return_value={}),
         ):
             with self.assertRaisesRegex(AssertionError, "device accessed"):
                 self.update()

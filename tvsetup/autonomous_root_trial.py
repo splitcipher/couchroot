@@ -1,4 +1,4 @@
-"""Journaled, disabled-first agent installation using the shared setup engine."""
+"""Journaled, owner-approved agent deployment using the shared setup engine."""
 
 import argparse
 import json
@@ -125,6 +125,11 @@ def review_update(device, artifact, previous, site):
     )
 
 
+def apply_with_recovery(engine):
+    """Apply once; on any apply/readback failure, restore the enrolled inverse."""
+    return engine.apply_with_recovery()
+
+
 class PilotTransport(Transport):
     def __init__(self, profile, evidence, files, *, native_bundle=None):
         self.pilot_files = files
@@ -198,6 +203,15 @@ class PilotDriver(Driver):
         shutil.copyfile(source, target)
         target.chmod(0o600)
         return dict(artifact=str(target), sha256=sha(target.read_bytes()))
+
+    def execute(self, action, info, state):
+        super().execute(action, info, state)
+        if action.kind == "package":
+            from .service_registration import finalize_startup
+
+            # Samsung resets these flags during installation. Finalize them before
+            # the shared engine takes its independent installed-byte snapshot.
+            finalize_startup(self.tv)
 
     def verify(self, action, before, after):
         if observed(action, after) != action.after:
@@ -356,6 +370,9 @@ def update(
         if digest != item["package_sha256"]:
             raise Refused("Signed package changed")
     disabled_baseline(credentials, credential_manifest)
+    from . import coordinator_start
+
+    client = coordinator_start.credentials(credentials, profile)
     current, old_version = verify_package(Path(old["package"]), profile, PACKAGE)
     desired, new_version = verify_package(Path(new["package"]), profile, PACKAGE)
     if tuple(map(int, new_version.split("."))) <= tuple(
@@ -382,6 +399,8 @@ def update(
                 raise Refused(
                     "Provisioning must be restored to disabled baseline before update"
                 )
+        coordinator = coordinator_start.capture(tv, client, device)
+        coordinator["version"] = new_version
         a = Action(
             "001-root-update",
             "autonomous-root",
@@ -432,8 +451,26 @@ def update(
             inventory_review=review,
             root_acquisition=tv.root_acquisition,
         )
+        engine.doc["coordinator"] = coordinator
         engine.save()
-        engine.apply()
+        print(
+            json.dumps(
+                dict(
+                    plan="agent-update",
+                    device=device,
+                    run=identity,
+                    previous_version=old_version,
+                    version=new_version,
+                    recovery_package=str(recovery),
+                    startup_finalize="enable app_onboot and app_autorestart, then read back",
+                    coordinator_start="verify old coordinator exit or quiescence; start once and verify disabled HTTPS readiness",
+                ),
+                indent=2,
+            )
+        )
+        apply_with_recovery(engine)
+        coordinator_start.finish(engine)
+        engine.finalize()
         return dict(run=identity, phase=engine.doc["phase"], device=device)
 
 

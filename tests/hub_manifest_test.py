@@ -36,9 +36,21 @@ def fake_sign(argv, **kwargs):
 class ManifestTests(unittest.TestCase):
     def test_native_sources_preserve_unconfigured_web_bytes(self):
         sources=hub_sources(None)
-        scripts=Scripts((REPO/'web/index.html').read_text()).sources
+        index=(REPO/'web/index.html').read_text()
+        for name in ('device.js','telemetry-service.js','qn90a-idle.js'):
+            index=index.replace('  <script src="'+name+'" defer></script>\n','')
+        scripts=Scripts(index).sources
         self.assertEqual(set(sources),set(scripts)|{'index.html','style.css','icon.png','config.xml'})
-        for name,data in sources.items():self.assertEqual(data,(REPO/'web'/name).read_bytes())
+        for name,data in sources.items():self.assertEqual(data,index.encode() if name=='index.html' else (REPO/'web'/name).read_bytes())
+
+    def test_tv_sources_share_runtime_assets_and_apply_profile_metadata(self):
+        s90d, qn90a = hub_sources('s90d'), hub_sources('qn90a')
+        self.assertEqual(
+            {k: v for k, v in s90d.items() if k != 'config.xml'},
+            {k: v for k, v in qn90a.items() if k != 'config.xml'},
+        )
+        self.assertNotIn(b'D2TV', s90d['config.xml'])
+        self.assertIn(b'key="http://samsung.com/tv/metadata/D2TV" value="ISPBound"', qn90a['config.xml'])
 
     def test_unsigned_packages_have_all_scripts_and_only_manifest_assets(self):
         for device in ('s90d','qn90a'):
@@ -73,7 +85,7 @@ class ManifestTests(unittest.TestCase):
             for reject in (False,True):
                 with self.subTest(device=device,reject=reject),tempfile.TemporaryDirectory() as tmp:
                     trust={'id':device,'signing_profile':signer,'author_cert_sha256':'a'*64,'distributor_cert_sha256':'b'*64}
-                    expected=hub_sources(device,device_id='fixture-device');seen=[]
+                    expected=hub_sources(device);seen=[]
                     def sign(argv,**kwargs):
                         self.assertEqual(argv[0],str(Path(tmp).resolve()/'tizen-sdk/cli/tools/ide/bin/tizen'))
                         fake_sign(argv,**kwargs)
@@ -83,12 +95,12 @@ class ManifestTests(unittest.TestCase):
                         self.assertEqual(set(actual),set(expected)|{'boot-trace.js'})
                         for name in set(expected)-{'index.html','config.xml'}:self.assertEqual(actual[name],expected[name])
                         version=ET.fromstring(expected['config.xml']).get('version')
-                        self.assertEqual(version,'0.4.1')
-                        self.assertEqual(ET.fromstring(actual['config.xml']).get('version'),'0.4.2')
+                        self.assertEqual(version,'0.5.0')
+                        self.assertEqual(ET.fromstring(actual['config.xml']).get('version'),'0.5.1')
                         self.assertEqual(set(Scripts(actual['index.html'].decode()).sources),{n for n in actual if n.endswith('.js')})
                         if reject:raise Refused('signature rejected')
                     output=io.StringIO()
-                    with patch.dict('os.environ',SAMSUNG_TV_TOOLKIT=tmp),patch('sys.argv',['sign.py','--profile',signer,'--device-id','fixture-device','--boot-trace']),patch('tvsetup.site.load_site',return_value={}),patch('tvsetup.site.configured_profile',return_value=trust),patch('subprocess.run',side_effect=sign),patch('tvsetup.artifacts.verify_package',side_effect=verify),contextlib.redirect_stdout(output):
+                    with patch.dict('os.environ',SAMSUNG_TV_TOOLKIT=tmp),patch('sys.argv',['sign.py','--profile',signer,'--boot-trace']),patch('tvsetup.site.load_site',return_value={}),patch('tvsetup.site.configured_profile',return_value=trust),patch('subprocess.run',side_effect=sign),patch('tvsetup.artifacts.verify_package',side_effect=verify),contextlib.redirect_stdout(output):
                         if reject:
                             with self.assertRaisesRegex(Refused,'signature rejected'):runpy.run_path(str(REPO/'scripts/sign.py'),run_name='__main__')
                         else:runpy.run_path(str(REPO/'scripts/sign.py'),run_name='__main__')

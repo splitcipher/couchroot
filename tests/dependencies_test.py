@@ -24,7 +24,7 @@ class DependencyTests(unittest.TestCase):
             self.assertNotEqual(name, 'dotnet')
             return '/tools/' + name
         with patch.object(dependencies.shutil, 'which', side_effect=which), \
-             patch.object(dependencies.subprocess, 'run', return_value=SimpleNamespace(stdout='v22.0.0')) as run:
+             patch.object(dependencies.subprocess, 'run', return_value=SimpleNamespace(stdout='v24.0.0')) as run:
             for component in ('prepare', 'web', 'offline'):
                 self.assertTrue(all(row['available'] for row in dependencies.checks(component)))
             run.assert_called_once()
@@ -48,8 +48,13 @@ class DependencyTests(unittest.TestCase):
 
     def test_old_node_is_rejected_without_requiring_managed_tools(self):
         with patch.object(dependencies.shutil, 'which', return_value='/tools/tool'), \
-             patch.object(dependencies.subprocess, 'run', return_value=SimpleNamespace(stdout='v18.0.0')):
+             patch.object(dependencies.subprocess, 'run', return_value=SimpleNamespace(stdout='v22.0.0')):
             self.assertFalse(all(row['available'] for row in dependencies.checks('web')))
+
+    def test_offline_declares_node_and_sqlite_fixture_tools(self):
+        with patch.object(dependencies.shutil, 'which', return_value='/tools/tool'):
+            names = {row['name'] for row in dependencies.checks('offline')}
+        self.assertLessEqual({'node', 'sqlite3'}, names)
 
     def test_installer_preparation_and_enrolled_native_install_work_without_tools(self):
         with patch.object(dependencies.shutil, 'which', return_value=None), \

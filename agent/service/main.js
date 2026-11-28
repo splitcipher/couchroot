@@ -2,7 +2,8 @@
 const { read, config, atomic } = require('./policy'),
   { Journal } = require('./policy'),
   { createAgent } = require('./agent'),
-  { createApi } = require('./api');
+  { createApi } = require('./api'),
+  { AuditLog } = require('./audit');
 const { prepareWorkerState } = require('./worker-state');
 const { createMqttLifecycle } = require('./mqtt-lifecycle');
 const DATA = '/opt/usr/home/owner/apps_rw/MiniRoot01/data';
@@ -11,6 +12,7 @@ let server, agent, bootTimer, mqttTimer, mqtt;
 function start() {
   const c = config(JSON.parse(read(DATA + '/config.json')));
   const state = prepareWorkerState(DATA);
+  const audit = new AuditLog(DATA + '/audit.log');
   agent = createAgent(c, {
     selectionFile: state.selectionFile,
     stagePackagedObserver: c.device === 's90d',
@@ -32,8 +34,11 @@ function start() {
   const originalStatus = agent.status;
   agent.status = () =>
     Object.assign(originalStatus(), {
+      package_version: packageVersion,
+      coordinator_pid: process.pid,
       boot_launcher: boot.status(),
       mqtt: mqtt.status(),
+      allow_public_shell: c.allow_public_shell === true,
     });
   if (c.boot_launcher === true)
     bootTimer = setInterval(() => {
@@ -55,6 +60,8 @@ function start() {
     clientPin: c.client_sha256,
     agent,
     journal: new Journal(DATA + '/requests.json'),
+    audit,
+    allowPublicShell: c.allow_public_shell === true,
     setEnabled: (enabled) => {
       c.enabled = enabled;
       atomic(DATA + '/config.json', c);

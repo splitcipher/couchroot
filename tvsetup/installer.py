@@ -312,7 +312,7 @@ def validate_native_binary(data):
 
 
 def web_package(device, destination):
-    # Same model-aware sources as the shared signing builder, still unsigned.
+    # Same unified sources as the shared signing builder, still unsigned.
     from .planner import hub_sources
 
     members = hub_sources(device)

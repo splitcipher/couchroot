@@ -1,6 +1,6 @@
 ---
 name: samsung-tv-ops
-description: Inspect, deploy, verify, and recover Samsung TV Minimal Hub on the project's S90D and QN90A targets. Use for UI releases or device setup; use samsung-tv-ui for browser design work.
+description: Inspect, deploy, verify, and recover Samsung TV Minimal Hub on the project's S90D and QN90A targets, using the QN90A root SSH control plane when configured and SDB as fallback. Use for UI releases or device setup; use samsung-tv-ui for browser design work.
 ---
 
 # Samsung TV Hub operations
@@ -13,6 +13,27 @@ Choose the narrowest workflow matching the user's request:
 - **Setup or other device components:** [setup guide](../../../docs/guides/tv-setup.md),
   `bin/tv-setup`. Read model-specific notes only for the component being changed.
 - **Browser-only work:** [UI skill](../samsung-tv-ui/SKILL.md).
+
+## Control plane
+
+On the QN90A, prefer the host-key-pinned root SSH service over SDB when
+`TV_SETUP_SSH_STATE` points to the private state directory (`client_rsa` and
+single-entry `known_hosts`); unset it to use SDB. With it set, `bin/tv-setup`
+(including opt-in QN90A-only `--components ad-markers` and scoped
+`verify --reboot --components ...`), `bin/deploy-ui` (UI deploy with `--launch`
+and signed forward `rollback`), and `python -m tvsetup.qn90a_early`
+(conservative default; `--early-launch` is opt-in and disabled on the TV) all
+run over SSH without SDB, Developer Mode loopback, or the root agent. Use SDB
+for first-time setup, the S90D (SSH is offline preparation only), reviewed app
+cleanup, SSH service upgrade/rollback, and recovery. See
+[SSH control plane](../../../docs/guides/ssh-control-plane.md).
+
+Each SSH operation is one bounded invocation journalled before and after and is
+never retried: a timeout or lost connection is an unknown outcome to inspect.
+Recovery refuses to switch transports (`ssh`, `sdb`, `agent`). For ad-hoc live
+scripts on the QN90A, use `tvsetup.ssh_transport.SshTransport` (or select it
+with `TV_SETUP_SSH_STATE`) rather than hand-written `ssh` commands so
+operations are journalled.
 
 ## UI release
 
@@ -49,7 +70,9 @@ do not ask again for the same approved action. If live changes are not yet
 authorized, prepare the exact proposal and recovery path before asking. Writing
 a script or changing source does not authorize running it against a TV.
 
-Retain the original checkout and run ID for recovery. UI deployment uses the same
+Retain the run ID, journal and signed recovery packages for recovery. The journal's
+source revision is provenance, not a requirement to find the original checkout.
+UI deployment uses the same
 locks and pending-run checks as full setup. Resume or roll back incomplete runs
 before starting another update; never blindly repeat an uncertain install.
 `--retry-unchanged` requires inspecting the log and confirming installer inactivity.

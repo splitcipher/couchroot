@@ -6,9 +6,9 @@
  */
 static int mqtt_fd_lock(int needed) {
 #ifdef COUCHROOT_NATIVE_WORKER
-  pthread_mutex_lock(&jobs_mutex);
+  recovery_mutex_lock(&jobs_mutex);
   if (!descriptor_capacity(needed + 6)) {
-    pthread_mutex_unlock(&jobs_mutex);
+    recovery_mutex_unlock(&jobs_mutex);
     return 0;
   }
 #else
@@ -18,6 +18,6 @@ static int mqtt_fd_lock(int needed) {
 }
 static void mqtt_fd_unlock(void) {
 #ifdef COUCHROOT_NATIVE_WORKER
-  pthread_mutex_unlock(&jobs_mutex);
+  recovery_mutex_unlock(&jobs_mutex);
 #endif
 }

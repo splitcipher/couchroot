@@ -14,14 +14,8 @@
   "dashboard_config_path": "/opt/usr/home/owner/apps_rw/MiniTelemetry/data/preferences.json",
   "launcher_sha256": "5f33f4d63bc7eb5a09cdedf377398d6c2f4142e629a1f73921f31f08cb7791f3",
   "id": "qn90a",
-  "capabilities": {
-    "transport": "verified_other_firmware",
-    "signed_install": "verified_other_firmware",
-    "launcher": "verified_other_firmware",
-    "home": "untested",
-    "startup": "verified_other_firmware",
-    "cleanup": "untested",
-    "standby": "untested"
+  "hub_metadata": {
+    "http://samsung.com/tv/metadata/D2TV": "ISPBound"
   },
   "cleanup": {
     "9FhM0cODbY": {
@@ -40,7 +34,7 @@
       "name": "QVC+ and HSN+",
       "app": "LImG0QPABV.QXHMarketplace",
       "type": "wgt",
-      "reviewed_version": "2.2.17"
+      "reviewed_version": "2.2.18"
     },
     "jAfAs7yVDX": {
       "name": "Samsung GameBreaks",
@@ -64,7 +58,7 @@
       "name": "Xbox",
       "app": "GHI3a0zMSx.XboxGamePass",
       "type": "wgt",
-      "reviewed_version": "4.55.698"
+      "reviewed_version": "4.55.962"
     },
     "IewQEY143t": {
       "name": "Google Meet",
@@ -94,14 +88,15 @@
     "airplay": "Use both reviewed idle AirPlay return rules.",
     "startup": "Signed welcome-process relay \u2192 Hub \u2192 telemetry relay \u2192 service.",
     "splash": "Keep Samsung\u2019s splash; no S90D splash patch.",
-    "screensaver": "Hub-owned five-minute Asteroids timer; no global timeout or memory patch."
+    "screensaver": "Hub-owned five-minute Asteroids timer; no global timeout or memory patch.",
+    "ad-markers": "Opt-in vendor ConditionPathExists markers exclude reviewed advertising (adagent/pisa) and ACR (canalysis) daemons without masking units."
   },
   "saver_generated": {
     "core.js": "71792139740993be74a4f7a6c124fc9916f47bde6dbdfa4bb7e1bfdfac55b56a",
     "shaders.js": "3a4c2617965b8504cf9f668c618a470130ea722c021f5df5e8fc11cff4815a3a"
   },
   "boot_artifacts": {
-    "Boot.dll": "8805dfafe290ca87222cc7a11584556a1038ca481c5a8121429320acd032fee9",
+    "Boot.dll": "d6bc43d6cf808810daac834ff00a835f1fe32bdbea38e9643579d73dd714e333",
     "Boot.deps.json": "71541834bd4f6db3293b805424fa091ac07fbd30d830408959e708db8a51fbbd",
     "Boot.runtimeconfig.json": "818abac6065c8b3de67cdb136773c1e584705913877ab1f9961d8def7fdbc16d"
   },
@@ -115,7 +110,7 @@
     "Bootstrap.runtimeconfig.json": "818abac6065c8b3de67cdb136773c1e584705913877ab1f9961d8def7fdbc16d"
   },
   "source_hashes": {
-    "boot": "4567115a7fb4ea47d733e3563fe7a06aa434e05059ef9cc15a3551e04feb8100",
+    "boot": "3e90945eb79758502cb10b7e1d8a57e93cbbd72e4cefb56c832eb56a00321e07",
     "service": "ee1092f78c9a854d9a25f910201f82adfd243393f72b01f2f96adba1c9c05816",
     "saver": "1a978ab85dfc8f2d61b1f382498c7472436d7dea678c858e52dadc41106baee3"
   }

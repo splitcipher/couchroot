@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass, field
 import json
+import re
 from .common import REPO, Refused, sha
 from .config import selected, validate_endpoint
 from .transport import CACHE, PREFS, SAVER, STOCK
@@ -42,6 +43,17 @@ BOOT_RULE = [
     "MiniHubBoot.Start",
     "package:org.tizen.welcome-mode",
     "start",
+    "launch",
+    "package:MiniHubBoot.Start",
+    None,
+    None,
+]
+# The firmware's own "standby ended" context event: a same-boot wake starts
+# no new boot, so the welcome-process rule above never fires for it.
+WAKE_RULE = [
+    "MiniHubBoot.Start",
+    "context:standby",
+    "disable",
     "launch",
     "package:MiniHubBoot.Start",
     None,
@@ -145,8 +157,26 @@ class Plan:
         return result
 
 
-def hub_sources(device, *, device_id=None):
-    """Exact Hub inputs; None preserves the unconfigured native WebView source."""
+def verify_hub_metadata(config_bytes, metadata):
+    """Require each profile hub_metadata key to appear once with its exact value."""
+    if not metadata:
+        return
+    import xml.etree.ElementTree as ET
+
+    xml = ET.fromstring(config_bytes)
+    ns = {"t": "http://tizen.org/ns/widgets"}
+    values = {}
+    for el in xml.findall("t:metadata", ns):
+        key = el.get("key")
+        values.setdefault(key, []).append(el.get("value"))
+    for key, expected in metadata.items():
+        found = values.get(key, [])
+        if len(found) != 1 or found[0] != expected:
+            raise Refused("Hub config.xml missing or conflicting metadata: " + key)
+
+
+def hub_sources(device):
+    """One unified TV package; None preserves the native WebView variant."""
     names = (
         "index.html",
         "style.css",
@@ -154,26 +184,57 @@ def hub_sources(device, *, device_id=None):
         "presentation.js",
         "model.js",
         "feedback.js",
+        "device.js",
         "telemetry.js",
+        "console-art.js",
+        "inputs.js",
         "hub.js",
+        "telemetry-service.js",
+        "qn90a-idle.js",
         "icon.png",
         "config.xml",
     )
     result = {name: (REPO / "web" / name).read_bytes() for name in names}
     if device is None:
+        for name in ("device.js", "telemetry-service.js", "qn90a-idle.js"):
+            result["index.html"] = result["index.html"].replace(
+                b'  <script src="' + name.encode() + b'" defer></script>\n', b""
+            )
+            del result[name]
         return result
-    result["telemetry.js"] = (
-        "window.HUB_DEVICE_ID = " + json.dumps(device_id or device) + ";\n"
-    ).encode() + result["telemetry.js"]
-    result["index.html"] = result["index.html"].replace(
-        b"</head>", b'  <script src="telemetry-service.js" defer></script>\n</head>'
-    )
-    result["telemetry-service.js"] = (REPO / "web/telemetry-service.js").read_bytes()
-    if device == "qn90a":
-        result["index.html"] = result["index.html"].replace(
-            b"</head>", b'  <script src="qn90a-idle.js" defer></script>\n</head>'
-        )
-        result["qn90a-idle.js"] = (REPO / "web/qn90a-idle.js").read_bytes()
+    from xml.sax.saxutils import quoteattr
+    import xml.etree.ElementTree as ET
+    from .registry import profile as device_profile
+
+    metadata = device_profile(device).get("hub_metadata") or {}
+    if metadata:
+        text = result["config.xml"].decode("utf-8")
+        xml = ET.fromstring(text)
+        ns = {"t": "http://tizen.org/ns/widgets"}
+        existing = {}
+        for el in xml.findall("t:metadata", ns):
+            existing.setdefault(el.get("key"), []).append(el.get("value"))
+        additions = []
+        for key, value in metadata.items():
+            found = existing.get(key, [])
+            if found:
+                if len(found) != 1 or found[0] != value:
+                    raise Refused("Conflicting Hub config.xml metadata: " + key)
+                continue
+            additions.append(
+                f"  <tizen:metadata key={quoteattr(key)} value={quoteattr(value)}/>\n"
+            )
+        if additions:
+            closing = "</widget>"
+            if text.count(closing) != 1:
+                raise Refused("Hub config.xml must have exactly one </widget> tag")
+            idx = text.rfind(closing)
+            prefix = text[:idx]
+            if prefix and not prefix.endswith("\n"):
+                prefix += "\n"
+            text = prefix + "".join(additions) + text[idx:]
+            result["config.xml"] = text.encode("utf-8")
+        verify_hub_metadata(result["config.xml"], metadata)
     return result
 
 
@@ -355,13 +416,42 @@ def cleanup_eligibility(profile, state, pkg):
     return "drifted", None
 
 
+def qn90a_startup_owner_issue(state):
+    """Accept only a known vendor baseline or the complete reviewed signed dispatcher."""
+    files = state.get("files", {})
+    owner = state.get("native_startup_owner")
+    if owner != {"LoadState": "not-found", "ActiveState": "inactive"}:
+        return ("Startup ownership is unknown or conflicts with a native/custom hook: "
+                "the native startup unit is present or unobservable. "
+                "Inspect the exact hook and its enrolled migration/recovery journal; "
+                "do not replace or delete it automatically.")
+    hook = files.get("/opt/etc/parseinfo.sh")
+    if hook == DIAGNOSTIC:
+        return None
+    try:
+        from .qn90a_dispatch import VENDOR_SHA256, render_dispatch, render_hook
+        reviewed = {
+            "/opt/etc/parseinfo.sh": sha(render_hook().encode("utf-8")),
+            "/opt/couchroot-signed-handoff/dispatch.sh": sha(render_dispatch().encode("utf-8")),
+            "/opt/couchroot-signed-handoff/vendor-parseinfo.sh": VENDOR_SHA256,
+        }
+        if all(files.get(path) == expected for path, expected in reviewed.items()):
+            return None
+    except (OSError, ValueError):
+        pass
+    return ("Startup ownership is unknown or conflicts with a native/custom hook: "
+            "the hook or signed dispatcher dependencies differ from reviewed bytes. "
+            "Inspect the exact hook and its enrolled migration/recovery journal; "
+            "do not replace or delete it automatically.")
+
+
 def plan(profile, choices, state, ledger=None):
     device = profile["id"]
     want = selected(choices)
     p = Plan(device)
     for c in want:
         p.states[c] = "already correct"
-        p.reasons[c] = profile["reasons"][c]
+        p.reasons[c] = profile["reasons"].get(c, "")
     ledger = ledger or {}
     overrides = ledger.get("files", {})
 
@@ -394,14 +484,21 @@ def plan(profile, choices, state, ledger=None):
             p.unsupported(component, "Unregistered package files: " + pkg)
             return
         if not exists or before != expected:
+            opts = dict(
+                artifact=key,
+                package=pkg,
+                previous_version=exists[0][3] if exists else None,
+            )
+            if key == "hub" and exists:
+                cfg_hash = state["files"].get(f"/opt/usr/apps/{pkg}/res/wgt/config.xml")
+                if isinstance(cfg_hash, str) and re.fullmatch(r"[a-f0-9]{64}", cfg_hash):
+                    opts["previous_config_sha256"] = cfg_hash
             p.add(
                 component,
                 "package",
                 before if exists else None,
                 expected,
-                artifact=key,
-                package=pkg,
-                previous_version=exists[0][3] if exists else None,
+                **opts,
             )
 
     if "hub" in want:
@@ -471,34 +568,41 @@ def plan(profile, choices, state, ledger=None):
                     scope=HUB,
                 )
         if "startup" in want:
-            package(
-                "startup",
-                "boot",
-                "MiniHubBoot",
-                {
-                    "/opt/usr/apps/MiniHubBoot/bin/" + n: h
-                    for n, h in {
-                        n: compiled("boot", h)
-                        for n, h in profile["boot_artifacts"].items()
-                    }.items()
-                },
-            )
-            for table, expected in [
-                ("managed_app", [["MiniHubBoot.Start", None, None]]),
-                ("task_filter", [BOOT_RULE]),
-            ]:
-                current = [r for r in state[table] if r[0] == "MiniHubBoot.Start"]
-                if current not in ([], expected):
-                    p.unsupported("startup", "Unknown boot relay rows")
-                else:
-                    p.add(
-                        "startup",
-                        "routes",
-                        current,
-                        expected,
-                        table=table,
-                        scope="MiniHubBoot.Start",
+            owner_issue = qn90a_startup_owner_issue(state)
+            if owner_issue:
+                p.unsupported("startup", owner_issue)
+            else:
+                package(
+                    "startup",
+                    "boot",
+                    "MiniHubBoot",
+                    {
+                        "/opt/usr/apps/MiniHubBoot/bin/" + n: h
+                        for n, h in {
+                            n: compiled("boot", h)
+                            for n, h in profile["boot_artifacts"].items()
+                        }.items()
+                    },
+                )
+                for table, expected in [
+                    ("managed_app", [["MiniHubBoot.Start", None, None]]),
+                    ("task_filter", sorted([BOOT_RULE, WAKE_RULE], key=str)),
+                ]:
+                    current = sorted(
+                        (r for r in state[table] if r[0] == "MiniHubBoot.Start"), key=str
                     )
+                    # The boot rule alone is the previously reviewed installation.
+                    if current not in ([], [BOOT_RULE], expected):
+                        p.unsupported("startup", "Unknown boot relay rows")
+                    else:
+                        p.add(
+                            "startup",
+                            "routes",
+                            current,
+                            expected,
+                            table=table,
+                            scope="MiniHubBoot.Start",
+                        )
     else:
         # These native protections are checked even with custom artifact paths/settings.
         integration = set(want) & {"screensaver", "splash", "startup"}
@@ -685,6 +789,56 @@ def plan(profile, choices, state, ledger=None):
             path=PREFS,
             before_hash=state["files"].get(PREFS),
         )
+    if "ad-markers" in want:
+        if device != "qn90a":
+            p.unsupported("ad-markers", "ad-markers is QN90A-only")
+        else:
+            from . import qn90a_markers
+
+            if profile.get("firmware") != qn90a_markers.FIRMWARE:
+                p.unsupported(
+                    "ad-markers",
+                    "QN90A ad-markers are pinned to " + qn90a_markers.FIRMWARE,
+                )
+            else:
+                pending_markers = []
+                blocked = False
+                for fam in sorted(qn90a_markers.FAMILIES):
+                    spec = qn90a_markers.FAMILIES[fam]
+                    unit_bad = [
+                        unit_path
+                        for unit_path, expected_sha in sorted(spec["units"].items())
+                        if state["files"].get(unit_path) != expected_sha
+                    ]
+                    if unit_bad:
+                        p.unsupported(
+                            "ad-markers",
+                            "Reviewed unit file hash mismatch: " + ", ".join(unit_bad),
+                        )
+                        blocked = True
+                        continue
+                    marker_path = spec["marker"]
+                    current = state["files"].get(marker_path)
+                    expected = qn90a_markers.marker_sha256(fam)
+                    if current not in (None, expected):
+                        p.unsupported(
+                            "ad-markers",
+                            "Foreign, unreadable, or symlink file at marker: "
+                            + marker_path,
+                        )
+                        blocked = True
+                        continue
+                    pending_markers.append((fam, marker_path, current, expected))
+                if not blocked:
+                    for fam, marker_path, current, expected in pending_markers:
+                        p.add(
+                            "ad-markers",
+                            "marker",
+                            current,
+                            expected,
+                            family=fam,
+                            path=marker_path,
+                        )
     if "cleanup" in want:
         for pkg in profile["cleanup"]:
             if pkg in choices["keep"] or pkg not in choices["remove"]:
@@ -745,6 +899,7 @@ def order_actions(p):
         "setting": 5,
         "home_operation": 5,
         "cache": 6,
+        "marker": 7,
         "uninstall": 9,
     }
     p.actions.sort(

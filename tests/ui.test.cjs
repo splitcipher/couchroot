@@ -1,4 +1,4 @@
-const {test, before, after} = require('node:test');
+const {test, before, after, describe} = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -9,7 +9,7 @@ let server, browser, base;
 before(async()=>{
  server=http.createServer((req,res)=>{
   const name=req.url==='/'?'index.html':req.url.slice(1);
-  if(!/^[a-z.]+$/.test(name)){res.writeHead(404).end();return;}
+  if(!/^[a-z0-9.-]+$/.test(name)||!fs.existsSync(path.join(__dirname,'../web',name))){res.writeHead(404).end();return;}
   res.setHeader('Content-Type', name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'text/html');
   res.end(fs.readFileSync(path.join(__dirname,'../web',name)));
  }).listen(0,'127.0.0.1');
@@ -33,6 +33,28 @@ async function setup(options={}) {
 async function key(page,...keys){for(const k of keys)await page.keyboard.press(k);}
 async function focusText(page){return page.locator(':focus').textContent();}
 const ids=page=>page.locator('#favorites > button').evaluateAll(bs=>bs.map(b=>b.dataset.id));
+// browser.newPage() creates an isolated context, so independent cases can share
+// the browser and read-only server without sharing storage or in-page fixtures.
+describe('Hub browser behavior',{concurrency:4},()=>{
+test('Settings shows installed Hub version without adding a navigation stop',async()=>{
+ const p=await setup({installedVersion:'2.7.13'});await p.locator('#settings').click();
+ await p.waitForFunction(()=>document.getElementById('settings-version').textContent==='2.7.13');
+ assert.equal(await p.locator(':focus').getAttribute('id'),'setting-sound');
+ await key(p,'ArrowDown');assert.equal(await p.locator(':focus').getAttribute('id'),'setting-layout');
+ await p.close();
+ const unavailable=await setup({versionUnavailable:true});await unavailable.locator('#settings').click();
+ await unavailable.waitForTimeout(150);assert.equal(await unavailable.locator('#settings-version').textContent(),'Unavailable');
+ assert.equal(await unavailable.locator(':focus').getAttribute('id'),'setting-sound');await unavailable.close();
+ const preview=await setup();await preview.locator('#settings').click();
+ await preview.waitForFunction(()=>document.getElementById('settings-version').textContent==='Preview');await preview.close();
+});
+test('unified runtime enables the idle adapter only on QN90A',async()=>{
+ const s=await setup();assert.equal(await s.evaluate(()=>typeof window.QN90AIdleState),'undefined');await s.close();
+ const q=await setup({model:'QN85QN90AAFXZA'});
+ await q.waitForFunction(()=>window.QN90AIdleState||window.QN90AIdleError);
+ assert.equal(await q.evaluate(()=>window.QN90AIdleError),undefined);
+ assert.equal(await q.evaluate(()=>typeof window.QN90AIdleState),'object');await q.close();
+});
 test('saved shortcuts and remote focus work before initial catalog discovery; foreground starts it once',async()=>{
  const p=await setup({startupUnfocused:true});
  assert.equal((await ids(p)).length,2);assert.equal(await p.evaluate(()=>bootDiscoveries),0);
@@ -93,6 +115,7 @@ test('older TV CSS keeps readable logos, separated controls and full-screen util
 test('remote add, order save/cancel, restart persistence, remove, empty Home and fallback',async()=>{
  const p=await setup();const errors=[];p.on('pageerror',e=>errors.push(e.message));
  assert.equal((await ids(p)).length,2);
+ assert.match(await p.locator('#home-hint').textContent(),/Open/);
  await key(p,'ArrowDown','Enter');assert.equal(await focusText(p),'Add apps');
  await key(p,'Enter');await p.waitForTimeout(80);assert.match(await focusText(p),/App 00/);
  await key(p,'Enter');assert.match(await p.locator('#editor-status').textContent(),/added/);
@@ -110,12 +133,14 @@ test('remote add, order save/cancel, restart persistence, remove, empty Home and
  await p.reload();await p.waitForTimeout(80);assert.equal((await ids(p)).length,0);
  // Empty Home offers Add apps first; Back returns to the hub and Samsung Home stays reachable.
  assert.equal(await p.locator(':focus').getAttribute('id'),'empty-add');
+ assert.match(await p.locator('#home-hint').textContent(),/Add apps/);
  await key(p,'Enter');await p.waitForTimeout(80);assert.equal(await p.locator('#editor-title').textContent(),'Add apps');
  await key(p,'Escape','Escape');assert.equal(await p.locator(':focus').getAttribute('id'),'edit-apps');
+ assert.match(await p.locator('#home-hint').textContent(),/Edit/);
  await key(p,'ArrowRight','Enter');assert.equal((await p.evaluate(()=>launches)).at(-1),'com.samsung.tv.csfs');
  assert.deepEqual(errors,[]);await p.close();
 });
-test('picker scroll, unavailable app, icon fallback, launch/storage/discovery failure and focus trap',async()=>{
+test('picker scroll, unavailable app recovery, icon fallback, storage/discovery failure and focus trap',async()=>{
  const p=await setup();
  await p.locator('#edit-apps').click();await key(p,'Enter');await p.waitForTimeout(80);
  for(let i=0;i<12;i++)await key(p,'ArrowDown');
@@ -123,12 +148,16 @@ test('picker scroll, unavailable app, icon fallback, launch/storage/discovery fa
  const rect=await p.locator(':focus').boundingBox();assert.ok(rect.y>=0&&rect.y+rect.height<=1080);
  await key(p,'Escape','Escape');
  await p.evaluate(()=>{window.testApps=[];window.launchFail=true;});
- await p.locator('#edit-apps').click();await p.waitForTimeout(80);await key(p,'Escape','ArrowUp','Enter');
- assert.match(await p.locator('#launch-error-title').textContent(),/Could not open/);assert.equal(await p.locator('.unavailable').count(),2);await key(p,'Escape');
- await p.locator('#edit-apps').click();await key(p,'ArrowDown','Enter','ArrowRight');
+ await p.locator('#edit-apps').click();await p.waitForTimeout(80);await key(p,'Escape','ArrowUp');
+ assert.equal(await p.locator('.unavailable').count(),2);assert.match(await p.locator('#home-hint').textContent(),/Edit/);
+ await key(p,'Enter');assert.equal(await p.locator('#editor').getAttribute('data-mode'),'options');
+ assert.match(await focusText(p),/Remove from Home/);assert.equal(await p.locator('#launch-error-dialog').isVisible(),false);
+ assert.match(await p.locator('#preview-detail').textContent(),/no longer installed/);
+ assert.deepEqual(await p.evaluate(()=>launches),[]);await key(p,'Escape');
+ await p.locator('#edit-apps').click();await key(p,'ArrowDown','Enter');
  await p.evaluate(()=>Storage.prototype.setItem=function(){throw Error('QuotaExceeded');});await key(p,'Enter');
  assert.match(await p.locator('#editor-status').textContent(),/Could not save/);await key(p,'Escape','Escape');assert.equal((await ids(p)).length,2);
- await key(p,'Escape','Escape');assert.equal(await p.locator('#favorites').isVisible(),true);assert.deepEqual(await p.evaluate(()=>launches),['kIciSQlYEM.plex']);
+ await key(p,'Escape','Escape');assert.equal(await p.locator('#favorites').isVisible(),true);assert.deepEqual(await p.evaluate(()=>launches),[]);
  await p.close();
  const denied=await setup({discoveryFail:true});await denied.locator('#edit-apps').click();await key(denied,'Enter');await denied.waitForTimeout(80);assert.match(await denied.locator('#editor-status').textContent(),/Could not list/);assert.equal(await denied.locator('#editor-list button').count(),0);await denied.close();
 });
@@ -503,4 +532,108 @@ test('a telemetry save from an earlier visit cannot affect a new pending save',a
    assert.equal(await p.locator('#settings-dialog').isVisible(),true);
   } finally {await p.close();}
  }
+});
+
+test('S90D renders console and HDMI tiles, switches via tv-viewer, and keeps inputs out of saved favorites',async()=>{
+ const consoles=fixtures.inputs('consoles');
+ const p=await setup({inputs:consoles.connected,inputMetadata:consoles.metadata,launchHandoff:true});
+ try {
+  await p.locator('#favorites button.input-tile').nth(3).waitFor();
+  assert.deepEqual(await ids(p),['kIciSQlYEM.plex','9Ur5IzDKqV.TizenYouTube','input.hdmi.1','input.hdmi.2','input.hdmi.3','input.hdmi.4']);
+  assert.equal(await p.locator('button[data-id="input.hdmi.1"]').evaluate(el=>el.classList.contains('console-tile')&&el.classList.contains('console-playstation')),true);
+  assert.equal(await p.locator('button[data-id="input.hdmi.4"]').evaluate(el=>!el.classList.contains('console-tile')),true);
+  await p.locator('button[data-id="input.hdmi.1"]').focus();
+  assert.match(await p.locator('#home-hint').textContent(),/Switch input/);
+  await key(p,'Enter');
+  await p.waitForFunction(()=>window.inputLaunches.length===1);
+  assert.equal(await p.evaluate(()=>window.inputLaunches[0].id),'org.tizen.tv-viewer');
+  assert.equal(await p.evaluate(()=>window.inputLaunches[0].discrete),'XF86DiscretHDMI1');
+  await p.waitForFunction(()=>!document.hidden);
+  await p.evaluate(()=>{window.launchFail=true;});
+  await p.locator('button[data-id="input.hdmi.2"]').click();
+  await p.locator('#launch-error-detail').filter({hasText:'HDMI connection'}).waitFor();
+  await key(p,'Escape');
+  await p.locator('#edit-apps').click();
+  assert.equal(await p.locator('#editor-list button').count(),2);
+  const saved=await p.evaluate(()=>JSON.parse(localStorage.getItem('minimal-hub.shortcuts.v1')||'null'));
+  assert.equal(saved,null);
+ } finally {await p.close();}
+});
+
+test('QN90A omits HDMI tiles and stops 5-second input polling after unsupported result',async()=>{
+ const consoles=fixtures.inputs('consoles');
+ const p=await browser.newPage({viewport:{width:1920,height:1080}});
+ try {
+  await p.addInitScript(fixtures.install,{model:'QN85QN90AAFXZA',apps:fixtures.catalog('test'),inputs:consoles.connected,inputMetadata:consoles.metadata});
+  await p.addInitScript(()=>{
+   window.inputDiscoverCalls=0;
+   let inner;
+   Object.defineProperty(window,'HubInputs',{
+    configurable:true,
+    set(val){
+     const origCreate=val.create;
+     val.create=function(...args){
+      const b=origCreate.apply(this,args);
+      const origDiscover=b.discover;
+      b.discover=function(...dargs){window.inputDiscoverCalls++;return origDiscover.apply(this,dargs);};
+      return b;
+     };
+     inner=val;
+    },
+    get(){return inner;}
+   });
+  });
+  await p.clock.install();
+  await p.goto(base);
+  await p.clock.runFor(200);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),0);
+  assert.equal(await p.evaluate(()=>window.videoSourceCalls),0);
+  assert.equal(await p.locator('#status').textContent(),'');
+  assert.equal(await p.evaluate(()=>window.inputDiscoverCalls),1);
+  await p.clock.runFor(16000);
+  assert.equal(await p.evaluate(()=>window.inputDiscoverCalls),1);
+  await p.evaluate(()=>{
+   Object.defineProperty(document,'hidden',{configurable:true,value:true});
+   document.dispatchEvent(new Event('visibilitychange'));
+   delete document.hidden;
+   document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await p.clock.runFor(16200);
+  assert.equal(await p.evaluate(()=>window.inputDiscoverCalls),1);
+ } finally {await p.close();}
+});
+
+test('S90D keeps polling inputs every 5s, recovers after transient error, and pauses while hidden',async()=>{
+ const consoles=fixtures.inputs('consoles');
+ const p=await browser.newPage({viewport:{width:1920,height:1080}});
+ try {
+  await p.addInitScript(fixtures.install,{model:'QN55S90DAFXZA',apps:fixtures.catalog('test'),inputs:consoles.connected,inputMetadata:consoles.metadata,inputsFail:true});
+  await p.clock.install();
+  await p.goto(base);
+  await p.clock.runFor(200);
+  assert.match(await p.locator('#status').textContent(),/Could not read HDMI inputs/);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),0);
+  await p.evaluate(()=>{window.inputsFail=false;});
+  await p.clock.runFor(5200);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),4);
+  assert.equal(await p.locator('#status').textContent(),'');
+  await p.evaluate(()=>{window.inputsFail=true;});
+  await p.clock.runFor(5200);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),0);
+  assert.match(await p.locator('#status').textContent(),/Could not read HDMI inputs/);
+  await p.evaluate(()=>{window.inputsFail=false;});
+  await p.clock.runFor(5200);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),4);
+  const beforeHide=await p.evaluate(()=>window.videoSourceCalls);
+  await p.evaluate(()=>{
+   Object.defineProperty(document,'hidden',{configurable:true,value:true});
+   document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await p.clock.runFor(12000);
+  assert.equal(await p.evaluate(()=>window.videoSourceCalls),beforeHide);
+  await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
+  await p.clock.runFor(250);
+  assert.ok(await p.evaluate(()=>window.videoSourceCalls)>beforeHide);
+ } finally {await p.close();}
+});
 });

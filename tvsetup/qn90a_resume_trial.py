@@ -270,7 +270,7 @@ def accept(identity, site, transport_factory=None):
         )
         if doc.get("phase") != "configuration-applied":
             raise Refused("Only a fully applied trial can be accepted")
-        engine.check_resume()  # validates frozen source revision and active phase
+        engine.check_resume()  # validates the active journal phase
         if any(row.get("phase") != "applied" for row in doc.get("actions", [])):
             raise Refused("Trial has uncertain, partial, or unsubmitted actions")
         state = tv.snapshot(privileged=True)

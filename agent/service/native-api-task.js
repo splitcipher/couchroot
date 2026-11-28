@@ -10,6 +10,8 @@ const id = (v) =>
   /^[-a-zA-Z0-9]+$/.test(v);
 const digest = (v) =>
   typeof v === 'string' && v.length === 64 && /^[a-f0-9]+$/.test(v);
+const { validateRequest: validateSdkRescue } = require('./native-rescue');
+const { validateRequest: validateHub } = require('./hub-deployment');
 function createNativeTasks({ agent, journal }) {
   let running = false,
     task = null;
@@ -20,9 +22,11 @@ function createNativeTasks({ agent, journal }) {
     run,
     rehearsalId,
     migrationId = null,
-    cleanup = null
+    cleanup = null,
+    hooks = null
   ) {
     check(!running);
+    if (hooks && typeof hooks.beforeStart === 'function') hooks.beforeStart();
     journal.begin({
       id: value.id,
       command: kind + ':' + JSON.stringify(value),
@@ -76,6 +80,10 @@ function createNativeTasks({ agent, journal }) {
         );
       } finally {
         running = false;
+        if (hooks && typeof hooks.settled === 'function')
+          try {
+            hooks.settled(current.state);
+          } catch (_) {}
       }
     });
     return {
@@ -89,7 +97,7 @@ function createNativeTasks({ agent, journal }) {
   return Object.freeze({
     busy: () => running,
     status,
-    upgrade: (value) => {
+    upgrade: (value, hooks) => {
       check(
         value &&
           Object.keys(value).sort().join('|') === 'id|review_sha256|target' &&
@@ -103,10 +111,12 @@ function createNativeTasks({ agent, journal }) {
         value,
         () => agent.upgradeNative(value.review_sha256, value.target),
         null,
-        value.id
+        value.id,
+        null,
+        hooks
       );
     },
-    recoverUpgrade: (value) => {
+    recoverUpgrade: (value, hooks) => {
       check(
         value &&
           Object.keys(value).join('|') === 'id' &&
@@ -118,10 +128,46 @@ function createNativeTasks({ agent, journal }) {
         value,
         () => agent.recoverNativeUpgrade(),
         null,
-        value.id
+        value.id,
+        null,
+        hooks
       );
     },
-    rehearse: (value) => {
+    sdkHost: (value, hooks) => {
+      try {
+        validateSdkRescue(value, agent.status().device);
+      } catch (_) {
+        check(false);
+      }
+      check(id(value.id) && typeof agent.nativeSdkHost === 'function');
+      return launch(
+        'native.sdk-host-' + value.action,
+        value,
+        () => agent.nativeSdkHost(value),
+        null,
+        null,
+        null,
+        hooks
+      );
+    },
+    hub: (value, hooks) => {
+      try {
+        validateHub(value, agent.status().device);
+      } catch (_) {
+        check(false);
+      }
+      check(id(value.id) && typeof agent.nativeHub === 'function');
+      return launch(
+        'native.hub-' + value.action,
+        value,
+        () => agent.nativeHub(value),
+        null,
+        null,
+        null,
+        hooks
+      );
+    },
+    rehearse: (value, hooks) => {
       check(
         value &&
           !Array.isArray(value) &&
@@ -148,11 +194,14 @@ function createNativeTasks({ agent, journal }) {
         'native.rehearse',
         value,
         () => agent.rehearseNative(value.manifest_sha256, value.runtime_sha256),
-        value.id
+        value.id,
+        null,
+        null,
+        hooks
       );
     },
     // Public native admission: a committed trial stays native. One per coordinator.
-    migrate: (value) => {
+    migrate: (value, hooks) => {
       check(
         value &&
           !Array.isArray(value) &&
@@ -180,10 +229,12 @@ function createNativeTasks({ agent, journal }) {
         value,
         () => agent.migrateNative(value.manifest_sha256, value.runtime_sha256),
         null,
-        value.id
+        value.id,
+        null,
+        hooks
       );
     },
-    resumeNative: (value) => {
+    resumeNative: (value, hooks) => {
       check(
         value &&
           !Array.isArray(value) &&
@@ -204,12 +255,14 @@ function createNativeTasks({ agent, journal }) {
         value,
         () => agent.resumeNativeActivation(),
         null,
-        value.migration_id
+        value.migration_id,
+        null,
+        hooks
       );
     },
     // Return an admitted native runtime to managed. Recovery uses resume-managed
     // bound to this request ID.
-    returnManaged: (value) => {
+    returnManaged: (value, hooks) => {
       check(
         value &&
           !Array.isArray(value) &&
@@ -237,10 +290,13 @@ function createNativeTasks({ agent, journal }) {
         'native.return-managed',
         value,
         () => agent.returnManaged(value.runtime_sha256, value.id),
-        value.id
+        value.id,
+        null,
+        null,
+        hooks
       );
     },
-    cleanupRestart: (value) => {
+    cleanupRestart: (value, hooks) => {
       check(value && !Array.isArray(value));
       const keys = Object.keys(value).sort().join('|'),
         resume = keys === 'cleanup_id|id|transaction_id';
@@ -287,10 +343,11 @@ function createNativeTasks({ agent, journal }) {
         {
           id: resume ? value.cleanup_id : value.id,
           transaction_id: value.transaction_id,
-        }
+        },
+        hooks
       );
     },
-    resume: (value) => {
+    resume: (value, hooks) => {
       check(
         value &&
           !Array.isArray(value) &&
@@ -315,7 +372,10 @@ function createNativeTasks({ agent, journal }) {
         'native.resume-managed',
         value,
         () => agent.resumeManagedActivation(value.rehearsal_id),
-        value.rehearsal_id
+        value.rehearsal_id,
+        null,
+        null,
+        hooks
       );
     },
   });

@@ -45,7 +45,7 @@ class VerificationTests(unittest.TestCase):
         self.engine.load()
         with self.assertRaises(Refused):self.engine.reconcile()
         self.assertEqual(self.calls,1)
-        # Represents separate, reviewed restoration, not a verifier write.
+        # Simulates a failed finalize followed by a later successful recovery.
         self.state['agent_registration']=expected_registration()
         self.engine.reconcile();self.engine.apply();self.engine.finalize()
         self.assertEqual(self.calls,1)
@@ -78,13 +78,18 @@ class VerificationTests(unittest.TestCase):
         self.state['packages'][0][1]='Other.App'
         with self.assertRaisesRegex(Refused,'registration mismatch'):self.start()
 
-    def test_old_snapshot_missing_record_is_unknown_and_old_checkout_pin_remains(self):
+    def test_old_snapshot_missing_record_is_unknown(self):
         del self.state['agent_registration']
         self.driver.execute=lambda a,i,s:self.state.update(files=a.after.copy())
         with self.assertRaisesRegex(Refused,'fresh schema-1'):self.start()
-        with patch('tvsetup.engine.source_revision',return_value='different-checkout'):
-            with self.assertRaisesRegex(Refused,'original checkout'):self.engine.reconcile()
         self.assertEqual(self.engine.doc['schema'],2)
+
+    def test_package_execute_finalizes_startup_before_engine_verification(self):
+        driver=PilotDriver(Mock(), {}, {}, self.folder)
+        with patch('tvsetup.operations.Driver.execute') as execute, patch('tvsetup.service_registration.finalize_startup') as finalize:
+            driver.execute(self.action, {}, self.state)
+        execute.assert_called_once()
+        finalize.assert_called_once_with(driver.tv)
 
     def test_manifest_requires_exact_single_service_and_both_flags(self):
         xml='<widget xmlns:t="http://tizen.org/ns/widgets"><t:service id="MiniRoot01.Service" on-boot="true" auto-restart="true"/></widget>'

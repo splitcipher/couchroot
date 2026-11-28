@@ -33,7 +33,7 @@ class NativeFilePolicyTests(unittest.TestCase):
             self.assertEqual(status['offset'],8);self.assertIsNone(status['expected_sha256'])
             self.assertTrue(self.n.op('file.close',transfer_id=id)['ok'])
             self.assertFalse(self.n.op('file.begin',path=str(p),size=0,sha256=hashlib.sha256(b'').hexdigest(),expected_sha256='absent')['ok'])
-        for base in ('/opt/couchroot-agent/files','/home/owner/share/tmp/sdk_tools'):
+        for base in ('/opt/couchroot-agent/files','/home/owner/share/tmp/sdk_tools','/opt/usr/home/owner/share/tmp/sdk_tools'):
             Path(base).mkdir(parents=True,exist_ok=True)
             with tempfile.TemporaryDirectory(dir=base) as folder:
                 id=self.n.begin(data,Path(folder)/'file')
@@ -49,6 +49,14 @@ class NativeFilePolicyTests(unittest.TestCase):
                 self.assertFalse(self.n.op('file.open',path=path)['ok'])
                 self.assertFalse(self.n.op('file.begin',path=path,size=0,sha256=hashlib.sha256(b'').hexdigest(),expected_sha256='absent')['ok'])
         self.assertFalse((self.root/'missing').exists())
+    def test_recreates_only_samsungs_shared_sdk_staging_directory(self):
+        base=Path('/opt/usr/home/owner/share/tmp/sdk_tools');base.parent.mkdir(parents=True,exist_ok=True)
+        if base.exists():
+            self.assertFalse(base.is_symlink());self.assertEqual(list(base.iterdir()),[]);base.rmdir()
+        data=b'signed hub package';target=base/'hub-request.wgt'
+        id=self.n.begin(data,target);self.assertTrue(self.n.upload(id,data)['ok']);self.assertTrue(self.n.op('file.commit',transfer_id=id)['ok'])
+        self.assertEqual(target.read_bytes(),data);self.assertEqual(base.stat().st_uid,0);self.assertEqual(base.stat().st_mode&0o777,0o777)
+        target.unlink();base.rmdir()
     def test_parent_replacement_commit_refuses_and_cleanup_uses_owned_parent(self):
         parent=self.root/'dir';parent.mkdir()
         data=b'kept';id=self.n.begin(data,'dir/file');self.assertTrue(self.n.upload(id,data)['ok'])

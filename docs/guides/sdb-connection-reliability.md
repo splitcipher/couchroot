@@ -1,5 +1,13 @@
 # SDB connection reuse
 
+On the QN90A, SDB is now the installation and recovery fallback behind the
+host-key-pinned root [SSH control plane](ssh-control-plane.md); use SDB on the
+QN90A for first-time setup, reviewed app cleanup, SSH service upgrades and
+rollbacks, and recovery (see
+[when to use SDB instead](ssh-control-plane.md#when-to-use-sdb-instead)). SDB
+remains the primary transport on the S90D, where SSH is offline preparation
+only.
+
 On 2026-09-22, a Mac SDB 4.2.36 server had 803 TCP sockets in `CLOSE_WAIT` and
 failed to connect to QN90A despite the correct Developer Mode address and an open
 SDK port. Restarting the host server restored both TV connections. A bounded

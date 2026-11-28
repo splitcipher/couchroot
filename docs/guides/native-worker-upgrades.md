@@ -46,8 +46,12 @@ python3 -m tvsetup.native_upgrade status --device s90d --credentials "$CLIENT"
 Recovery closes this coordinator's transports and uses the existing loopback SDK
 acquisition path. **Developer Mode host must be loopback**, with the normal
 firmware and acquisition prerequisites satisfied. This command does not change
-Developer Mode, reboot, or install a package. Arrange any maintenance-window and
-SDK-host restoration sequence separately, with owner approval.
+Developer Mode, reboot, or install a package. If Developer Mode still points at
+the computer, first review and run the owner-approved
+[`repair-sdk-host`](tv-setup.md#repair-developer-mode-loopback) transaction. It
+provides bounded external-SDK restoration and actively retires that fallback
+after verified loopback acquisition; it does not upgrade the worker or install
+a package.
 
 Recovery seals the failed launch against delayed execution and verifies that its
 unit and recorded processes are absent. It restarts the old committed worker if

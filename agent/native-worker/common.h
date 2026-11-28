@@ -14,6 +14,7 @@
 #include <limits.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -70,8 +71,22 @@ static int (*md_init)(void *, const void *, void *),
 static unsigned char *(*hmac_fn)(const void *, const void *, int,
                                  const unsigned char *, size_t, unsigned char *,
                                  unsigned *);
+/* Cleanup can take the same mutex as a failed operation. Only the thread that
+ * holds such a mutex bypasses atexit cleanup; ordinary fatal errors still
+ * remove interrupted uploads and other temporary resources. */
+static __thread unsigned cleanup_sensitive_locks;
+static void recovery_mutex_lock(pthread_mutex_t *mutex) {
+  pthread_mutex_lock(mutex);
+  cleanup_sensitive_locks++;
+}
+static void recovery_mutex_unlock(pthread_mutex_t *mutex) {
+  cleanup_sensitive_locks--;
+  pthread_mutex_unlock(mutex);
+}
 static void fatal(const char *s) {
   fprintf(stderr, "prototype: %s (%s)\n", s, strerror(errno));
+  if (cleanup_sensitive_locks)
+    _exit(1);
   exit(1);
 }
 static void *allocate(size_t n) {

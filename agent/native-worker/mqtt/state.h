@@ -117,7 +117,7 @@ static void mqtt_project(J *observation, int fresh, const char *foreground,
 }
 static void mqtt_observe(J *request) {
   const char *raw = textval(request, "observations");
-  pthread_mutex_lock(&mqtt_mutex);
+  recovery_mutex_lock(&mqtt_mutex);
   if (mqtt_settings.state && raw && strlen(raw) < sizeof mqtt_observations) {
     strcpy(mqtt_observations, raw);
     mqtt_observations_at = stamp();
@@ -125,14 +125,14 @@ static void mqtt_observe(J *request) {
     mqtt_observations[0] = 0;
     mqtt_observations_at = 0;
   }
-  pthread_mutex_unlock(&mqtt_mutex);
+  recovery_mutex_unlock(&mqtt_mutex);
 }
 static void mqtt_observation_reply(J *result) {
   boolean(result, "observe_state", mqtt_settings.state);
-  pthread_mutex_lock(&mqtt_mutex);
+  recovery_mutex_lock(&mqtt_mutex);
   if (stamp() - mqtt_foreground_at < 6000 && *mqtt_foreground_id)
     str(result, "foreground_app", mqtt_foreground_id);
-  pthread_mutex_unlock(&mqtt_mutex);
+  recovery_mutex_unlock(&mqtt_mutex);
 }
 static void mqtt_sample(const MqttConfig *c, MqttSampler *sampler, J **state,
                         J **health, J **features, int (*cancel)(void)) {
@@ -143,10 +143,10 @@ static void mqtt_sample(const MqttConfig *c, MqttSampler *sampler, J **state,
     return;
   char raw[32768];
   double observed_at;
-  pthread_mutex_lock(&mqtt_mutex);
+  recovery_mutex_lock(&mqtt_mutex);
   strcpy(raw, mqtt_observations);
   observed_at = mqtt_observations_at;
-  pthread_mutex_unlock(&mqtt_mutex);
+  recovery_mutex_unlock(&mqtt_mutex);
   J *observation = *raw ? parse(raw) : NULL;
   double now = stamp();
   if (now >= sampler->next_foreground) {
@@ -155,10 +155,10 @@ static void mqtt_sample(const MqttConfig *c, MqttSampler *sampler, J **state,
     if (rc >= 0)
       sampler->foreground_supported = rc;
     sampler->next_foreground = now + (rc == 0 ? 30000 : 2000);
-    pthread_mutex_lock(&mqtt_mutex);
+    recovery_mutex_lock(&mqtt_mutex);
     strcpy(mqtt_foreground_id, sampler->foreground);
     mqtt_foreground_at = stamp();
-    pthread_mutex_unlock(&mqtt_mutex);
+    recovery_mutex_unlock(&mqtt_mutex);
   }
   mqtt_project(observation, observed_at > 0 && now - observed_at < 6000,
                sampler->foreground, *state, *features);

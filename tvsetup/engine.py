@@ -8,8 +8,25 @@ from pathlib import Path
 import uuid
 from datetime import datetime, timezone
 from .common import Refused, atomic_json, atomic_remove, read_json, safe_id
-from .planner import Action, source_revision, artifact_group, component_revision
+from .planner import (
+    Action,
+    artifact_group,
+    component_revision,
+    qn90a_startup_owner_issue,
+    source_revision,
+)
 from .operations import observed
+
+def signed_relay_startup_action(device, action):
+    """Protect only signed QN90A relay deployment, never native recovery."""
+    if device != "qn90a" or action.component != "startup":
+        return False
+    return (
+        action.kind == "package" and action.options.get("package") == "MiniHubBoot"
+    ) or (
+        action.kind == "routes" and action.options.get("scope") == "MiniHubBoot.Start"
+    )
+
 
 TERMINAL = {
     "complete",
@@ -161,9 +178,12 @@ class Engine:
                         + " --retry-unchanged or rollback"
                     )
                 if a.kind in ("package", "uninstall"):
-                    self.driver.tv.sdk(
-                        'set -eu\n! ps -eo comm | grep -E "^(pkgcmd|pkgmgr|wrt-installer|wgt-installer)$"\n'
-                    )
+                    if hasattr(self.driver, "ensure_installer_idle"):
+                        self.driver.ensure_installer_idle()
+                    else:
+                        self.driver.tv.sdk(
+                            'set -eu\n! ps -eo comm | grep -E "^(pkgcmd|pkgmgr|wrt-installer|wgt-installer)$"\n'
+                        )
                 row["phase"] = "prepared"
                 row["retry_authorized"] = True
                 self.save()
@@ -174,10 +194,6 @@ class Engine:
                 )
 
     def check_resume(self):
-        if self.doc["source_revision"] != source_revision():
-            raise Refused(
-                "Source changed since this run; use the original checkout for recovery"
-            )
         if self.doc["phase"] not in (
             "prepared",
             "partial",
@@ -189,7 +205,16 @@ class Engine:
                 "This run cannot resume apply; continue rollback or start a new run"
             )
 
+    def guard_startup_owner(self, action, state):
+        if signed_relay_startup_action(self.device, action):
+            issue = qn90a_startup_owner_issue(state)
+            if issue:
+                raise Refused(issue)
+
     def apply(self):
+        # This capability is deliberately process-local: a later rollback cannot
+        # reinterpret arbitrary drift as damage caused by this install attempt.
+        self.failed_package_attempt = None
         self.check_resume()
         if self.doc["phase"] in ("configuration-applied", "finalizing"):
             return self.doc
@@ -200,6 +225,7 @@ class Engine:
                 a = Action(**row["action"])
                 if row["phase"] == "applied":
                     current = self.driver.snapshot()
+                    self.guard_startup_owner(a, current)
                     if self.value(a, current) != a.after:
                         raise Refused("Previously applied action drifted: " + a.id)
                     if a.kind == "package":
@@ -210,6 +236,7 @@ class Engine:
                 if row["phase"] not in ("prepared", "backed-up"):
                     raise Refused("Reconcile incomplete action first: " + a.id)
                 before = self.driver.snapshot()
+                self.guard_startup_owner(a, before)
                 if self.value(a, before) != a.before:
                     raise Refused("Concurrent change before " + a.id)
                 row["before_state"] = before
@@ -224,11 +251,19 @@ class Engine:
                     )
                     row["phase"] = "backed-up"
                     self.save()
+                if signed_relay_startup_action(self.device, a):
+                    fresh = self.driver.snapshot()
+                    self.guard_startup_owner(a, fresh)
+                    if self.value(a, fresh) != a.before:
+                        raise Refused("Concurrent change before " + a.id)
+                    before = fresh
                 row["phase"] = "applying"
                 self.save()  # durable intent before submitting any uncertain mutation
                 if a.kind == "nas":
                     self.nas.execute(a, row["info"])
                 else:
+                    if a.kind == "package":
+                        self.failed_package_attempt = a.id
                     self.driver.execute(a, row["info"], before)
                 after = self.driver.snapshot()
                 if a.kind == "nas":
@@ -237,6 +272,7 @@ class Engine:
                 else:
                     self.driver.verify(a, before, after)
                 row["phase"] = "applied"
+                self.failed_package_attempt = None
                 self.save()
             self.doc["after"] = self.driver.snapshot()
             self.doc["phase"] = "configuration-applied"
@@ -251,11 +287,31 @@ class Engine:
                 self.save()
             raise
 
-    def rollback(self):
-        if self.doc["source_revision"] != source_revision():
+    def apply_with_recovery(self):
+        try:
+            return self.apply()
+        except BaseException as apply_error:
+            try:
+                attempt = getattr(self, "failed_package_attempt", None)
+                if getattr(self.driver, "install_attempt", None) != attempt:
+                    attempt = None
+                manual = self.rollback(failed_attempt=attempt)
+            except BaseException as rollback_error:
+                raise Refused(
+                    "Apply and automatic recovery need inspection; do not repeat installation. Private run: "
+                    + str(self.folder)
+                ) from rollback_error
+            if manual:
+                raise Refused(
+                    "Apply failed; manual package recovery is required. Private run: "
+                    + str(self.folder)
+                ) from apply_error
             raise Refused(
-                "Source changed since this run; use the original checkout for recovery"
-            )
+                "Apply failed; enrolled recovery was restored and verified. Private run: "
+                + str(self.folder)
+            ) from apply_error
+
+    def rollback(self, *, failed_attempt=None):
         if "local_commit" in self.doc:
             self.validate_local_state()
         self.doc["phase"] = "rolling-back"
@@ -272,6 +328,9 @@ class Engine:
                 ):
                     continue
                 a = Action(**row["action"])
+                partial = None
+                if a.kind == "package":
+                    self.driver.ensure_installer_idle()
                 state = self.driver.snapshot()
                 target = a.before
                 if a.kind == "uninstall" and self.value(a, state) != a.before:
@@ -295,11 +354,35 @@ class Engine:
                     row["phase"] = "manual-recovery"
                     self.save()
                     continue
+                pkg_manifest_or_reg_changed = False
+                if (
+                    a.kind == "package"
+                    and a.before is not None
+                    and failed_attempt == a.id
+                    and row["phase"] == "uncertain"
+                    and row.get("before_state")
+                ):
+                    pkg = a.options["package"]
+                    own_cfg = f"/opt/usr/apps/{pkg}/res/wgt/config.xml"
+                    before_st = row["before_state"]
+                    pkg_manifest_or_reg_changed = (
+                        [r for r in state["packages"] if r[0] == pkg]
+                        != [r for r in before_st["packages"] if r[0] == pkg]
+                        or (
+                            own_cfg in before_st.get("files", {})
+                            and state.get("files", {}).get(own_cfg)
+                            != before_st["files"][own_cfg]
+                        )
+                    )
                 if (
                     a.kind == "package"
                     and a.before is not None
                     and row["info"].get("recovery_package")
-                    and self.value(a, state) != a.before
+                    and (
+                        self.value(a, state) != a.before
+                        or row["info"].get("forward_recovery")
+                        or pkg_manifest_or_reg_changed
+                    )
                 ):
                     record = row["info"].get("forward_recovery")
                     if record:
@@ -310,7 +393,17 @@ class Engine:
                             self.save()
                             continue
                     if self.value(a, state) != a.after:
-                        raise Refused("Package drift blocks recovery: " + a.id)
+                        if (
+                            failed_attempt != a.id
+                            or row["phase"] != "uncertain"
+                            or record
+                        ):
+                            raise Refused("Package drift blocks recovery: " + a.id)
+                        partial = self.driver.failed_install_state(
+                            a, row["info"], row["before_state"], state
+                        )
+                        row["failed_install_observed"] = partial
+                        self.save()
                     if row["phase"] == "rolling-back":
                         raise Refused(
                             "Recovery install outcome unconfirmed; inspect without replay: "
@@ -322,16 +415,34 @@ class Engine:
                         )
                         self.save()
                     target = self.driver.recovery_target(a, row["info"])
+                    if partial is not None:
+                        # Signing may take time. Do not overwrite changes made
+                        # since the immediate failure observation.
+                        self.driver.ensure_installer_idle()
+                        fresh = self.driver.snapshot()
+                        if (
+                            self.driver.failed_install_state(
+                                a, row["info"], row["before_state"], fresh
+                            )
+                            != partial
+                        ):
+                            raise Refused("Package changed while preparing recovery")
+                        state = fresh
                 row["phase"] = "rolling-back"
                 self.save()
                 if a.kind == "nas":
                     self.nas.rollback(a, row["info"])
                 else:
-                    self.driver.rollback(a, row["info"], state)
+                    info = (
+                        row["info"]
+                        if partial is None
+                        else {**row["info"], "failed_install": partial}
+                    )
+                    self.driver.rollback(a, info, state)
                 after = self.driver.snapshot()
                 if self.value(a, after) != target:
                     raise Refused("Rollback readback failed: " + a.id)
-                if target != a.before:
+                if target != a.before or row["info"].get("forward_recovery"):
                     self.driver.verify_recovery(a, row["info"], after)
                 row["phase"] = "rolled-back"
                 self.save()
@@ -361,6 +472,24 @@ class Engine:
         self.check_resume()
         if self.doc["phase"] not in ("configuration-applied", "finalizing"):
             raise Refused("Verify all device changes before finalizing saved choices")
+        # Agent updates do not own setup choices or its component ledger. Older
+        # update journals therefore have no local-state transaction to publish.
+        # Initial disabled installations still remain pending for acceptance.
+        if (
+            self.doc.get("scope") == "autonomous-root-pilot"
+            and self.doc.get("pilot", {}).get("status") == "disabled-update"
+            and self.doc.get("local_before") is None
+        ):
+            if (
+                self.doc.get("coordinator") is not None
+                and self.doc["coordinator"].get("verified") is not True
+            ):
+                raise Refused(
+                    "Coordinator readiness must be verified before completing this update"
+                )
+            self.doc["phase"] = "complete"
+            self.save()
+            return
         if "local_commit" not in self.doc:
             before = self.doc.get("local_before")
             if before is None:
@@ -435,7 +564,7 @@ class Engine:
             a = Action(**row["action"])
             if a.kind == "package":
                 files.update(a.after)
-            elif a.kind in ("file", "cache"):
+            elif a.kind in ("file", "cache", "marker"):
                 files[a.options["path"]] = a.after
         sources = {
             p: component_revision(artifact_group(p)) for p in files if artifact_group(p)

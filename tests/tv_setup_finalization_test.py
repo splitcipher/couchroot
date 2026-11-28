@@ -30,6 +30,29 @@ class FinalizationTests(unittest.TestCase):
                 self.assertEqual(driver.executions,1);self.assertFalse(pending(root,device))
                 self.assertEqual(read_json(root/(device+'-choices.json')),e.choices)
 
+    def test_verified_agent_update_closes_without_setup_state_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);driver=FakeDriver()
+            e=Engine(driver,root/'runs'/'agent','qn90a',{},scope='autonomous-root-pilot')
+            plan=Plan('qn90a',actions=[Action('1','autonomous-root','file',None,'new',{'path':'/test'})])
+            e.start(plan,driver.snapshot())
+            e.doc['pilot']={'status':'disabled-update'};e.save()
+            resumed=Engine(None,e.folder,'qn90a',{});resumed.load()
+            resumed.reconcile();resumed.apply();resumed.finalize()
+            self.assertEqual(resumed.doc['phase'],'complete')
+            self.assertFalse((root/'qn90a-choices.json').exists())
+            self.assertFalse((root/'qn90a-ledger.json').exists())
+            self.assertFalse(pending(root,'qn90a'))
+
+    def test_initial_agent_install_does_not_use_update_finalization(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);driver=FakeDriver()
+            e=Engine(driver,root/'runs'/'agent','s90d',{},scope='autonomous-root-pilot')
+            plan=Plan('s90d',actions=[Action('1','autonomous-root','file',None,'new',{'path':'/test'})])
+            e.start(plan,driver.snapshot())
+            e.doc['pilot']={'status':'disabled-install'}
+            with self.assertRaisesRegex(Refused,'lacks saved-state backups'):e.finalize()
+
     def test_disk_full_at_every_finalization_write_resumes_without_device_contact(self):
         # Covers transaction intent, choices, ledger and final completion, both sides of replace.
         for device in ('qn90a','s90d'):

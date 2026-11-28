@@ -1,9 +1,12 @@
 # Documentation
 
 Start with [Choosing a launcher](guides/choosing-a-launcher.md) and the
-[setup guide](guides/tv-setup.md). Guides describe supported workflows; lab notes
-record model-specific experiments and historical evidence, including failed approaches.
-They are not deployment instructions or acceptance of the current source.
+[setup guide](guides/tv-setup.md). On the QN90A, use the
+[SSH control plane](guides/ssh-control-plane.md) as the primary way to inspect
+and change the TV, keeping SDB as the installation and recovery fallback. Guides
+describe supported workflows; lab notes record model-specific experiments and
+historical evidence, including failed approaches. They are not deployment
+instructions or acceptance of the current source.
 
 ## Guides
 
@@ -22,6 +25,7 @@ They are not deployment instructions or acceptance of the current source.
 - [Couchroot owner operations](guides/owner-operations.md)
 - [S90D boot checkpoints and recovery](guides/s90d-boot-recovery.md)
 - [SDB connection reuse](guides/sdb-connection-reliability.md)
+- [SSH control plane](guides/ssh-control-plane.md)
 - [Shared Samsung TV monitoring](guides/telemetry.md)
 - [TV setup and reapplication (unreleased)](guides/tv-setup.md)
 - [Deploy the Hub UI](guides/ui-deployment.md)
@@ -33,6 +37,8 @@ They are not deployment instructions or acceptance of the current source.
 - [Feature-2 S90D HA acceptance contract](guides/mqtt-state-acceptance.md)
 
 ## Project plans and release records
+
+- [Adversarial review fixes](plans/adversarial-review-fixes.md)
 
 - [Couchroot .NET deprecation plan](project/dotnet-deprecation-plan.md)
 - [Source publication review — 2026-10-11](project/publication-review.md)
@@ -51,6 +57,7 @@ evidence referenced by the lab notes lives in [lab/inventory/](lab/inventory/).
 ## Lab: QN90A
 
 - [QN90A port and rollback](lab/devices/qn90a/README.md)
+- [QN90A advertising and tracker cleanup — 2026-11-28](lab/devices/qn90a/ad-tracker-cleanup-20261128.md)
 - [QN90A 2310.0 agent recovery qualification](lab/devices/qn90a/firmware-2310-agent-trial.md)
 - [QN90A optional-app cleanup](lab/devices/qn90a/app-cleanup.md)
 - [QN90A boot performance: from ~118 s to ~10 s](lab/devices/qn90a/boot-performance.md)
@@ -92,6 +99,7 @@ evidence referenced by the lab notes lives in [lab/inventory/](lab/inventory/).
 
 ## Implementation references
 
+- [QN90A signed Hub startup handoff candidate](guides/qn90a-startup-handoff.md)
 - [Native WebView host and recovery](../native/webview/README.md)
 - [Retired pure-native experiment](../research/archive/native-hub/README.md)
 - [Root agent and recovery](lab/autonomous-root/README.md)

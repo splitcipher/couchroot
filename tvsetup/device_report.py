@@ -8,7 +8,7 @@ import re
 import shutil
 
 from .common import REPO, Refused
-from .registry import CAPABILITIES, profiles
+from .registry import profiles
 
 REPORT_SCHEMA = 1
 MILESTONES = (
@@ -47,17 +47,6 @@ def _survey_fields(result):
     known_profiles = profiles()
     if not isinstance(nearest, str) or nearest not in known_profiles:
         nearest = None
-    capabilities = result.get("capabilities")
-    safe_capabilities = {}
-    if isinstance(capabilities, dict):
-        for key in sorted(CAPABILITIES):
-            value = capabilities.get(key)
-            safe_capabilities[key] = (
-                value
-                if value
-                in ("verified", "verified_other_firmware", "untested", "refused")
-                else "unknown"
-            )
     developer = result.get("developer_mode")
     if not isinstance(developer, dict):
         developer = {}
@@ -72,7 +61,6 @@ def _survey_fields(result):
         if result.get("nearest_basis")
         in ("exact_model", "platform_family", "model_only")
         else None,
-        "capabilities": safe_capabilities,
         "developer_mode": mode
         if mode in ("enabled", "disabled", "unknown")
         else "unknown",
@@ -113,7 +101,6 @@ def _report_document(survey_result, collected_on):
             "verdict": fields["verdict"],
             "nearest_profile": fields["nearest_profile"],
             "nearest_basis": fields["nearest_basis"],
-            "capabilities": fields["capabilities"],
         },
         "milestones": milestones,
         "limitations": limitations,
@@ -138,15 +125,7 @@ def _markdown(document):
         f"- Developer host: `{method['developer_host']}`",
         "- SDB contacted: no",
         "",
-        "### Profile capability evidence",
-        "",
     ]
-    if survey["capabilities"]:
-        lines.extend(
-            f"- `{key}`: `{value}`" for key, value in survey["capabilities"].items()
-        )
-    else:
-        lines.append("No nearest profile capability table is available.")
     lines.extend(
         (
             "",
@@ -231,7 +210,6 @@ def _profile_skeleton(survey_result):
         "helper_sha256": None,
         "collector_sha256": None,
         "dashboard_config_path": None,
-        "capabilities": {key: None for key in sorted(CAPABILITIES)},
         "cleanup": None,
         "reasons": None,
         "source_hashes": None,

@@ -14,8 +14,9 @@
 | Signed web Hub and shared telemetry | Hub/service updates and reboot startup verified on both reviewed TV profiles in the recorded rollout | Fresh-user enrollment and full setup/recovery matrix |
 | Privileged setup staging (#31) | Validated on QN90A and S90D | Broader interruption/failure scenarios remain separate |
 | S90D native agent 0.7.54 (#33) | Forward/reverse handoffs, root command/job, retained-job preservation, native gate and unattended reboot passed | Interrupted-upgrade fault injection and physical UI/standby/endurance checks |
-| QN90A native agent 0.7.54 on exact 2310.0 | Guarded recovery, verified native executable, root command/job, retained-job preservation and owner-confirmed unattended reboot passed; see [qualification record](../lab/devices/qn90a/firmware-2310-agent-trial.md) | Standby, AC-power loss, physical Home/fallback, full setup/cleanup and interrupted-upgrade acceptance; ordinary setup profile remains 2301.1 |
+| QN90A native agent 0.7.54 on exact 2310.0 | Guarded recovery, verified native executable, root command/job, retained-job preservation and owner-confirmed unattended reboot passed; see [qualification record](../lab/devices/qn90a/firmware-2310-agent-trial.md) | Standby, AC-power loss, physical Home/fallback, full setup/cleanup and interrupted-upgrade acceptance |
 | QN90A WebView launcher | Experimental; prior measurements are revision-specific | Fresh hardware acceptance |
+| QN90A signed startup handoff | 0.2.5 installed with reviewed hook migration; first cold-start test stayed black until Home. Root agent recovered independently; relay left no claim/status. 0.2.6 adds entry diagnostics; [candidate boundaries](../guides/qn90a-startup-handoff.md) | Automatic startup remains unqualified: determine invocation/refusal cause, then test cold/mains presentation and input/audio; standby is separate |
 
 The S90D final reboot verified the actual native executable hash, stable selection,
 no pending markers and both service startup flags enabled. Original on-demand
@@ -24,22 +25,27 @@ unchanged, and telemetry uploaded on the new boot without errors. The successful
 package trial is closed with its original journal, signed prior package and every
 recovery field/file retained. Private evidence stays outside Git.
 
-**Known installation gap:** the S90D service registration had on-boot and
+**Installer registration behavior:** the S90D service registration had on-boot and
 auto-restart disabled despite the signed manifest. A separately approved correction
 with a database backup and inverse script preceded successful reboot acceptance.
-The installer and recovery verifier now inspect the exact owned registration
-and refuse completion if required startup flags or enabled state are wrong.
-They do not automatically repair registration or prevent the package manager
-from resetting it. Verify registration after each agent package update; do not
-declare unattended startup ready until a new-boot check passes. A guarded
-correction remains an offline prototype requiring separate hardware acceptance;
+Agent installation and signed forward recovery now finalize exactly those two flags
+on the enabled owned service row, then require fresh registration and package-byte
+readback. Unknown registration and intentionally disabled apps/packages are not
+repaired. This source change has local SQLite and workflow tests, not new on-TV
+acceptance. Do not declare unattended startup ready until a new-boot check passes;
 never blindly restore a whole package database. See the
 [registration guide](../guides/service-registration.md).
 
 A successful reverse native handoff and an observed automatic SDK-host restore
 are not hardware proof of interrupted-upgrade recovery. That path has local test
-coverage only. Retain recovery packages, original checkouts and journals until the
+coverage only. Retain recovery packages and journals until the
 rollback window is explicitly closed. Old boot-bound scripts require fresh review.
+
+Audit export, request reconciliation and checkpointed archive retirement have
+local unit and API coverage only. Before relying on them on a TV, verify retained
+and rotated logs across an unattended reboot, inject interruption during segment
+retirement, and confirm exported evidence remains readable off-device on both
+models.
 
 ## Current acceptance gates: merged Phase 2
 
@@ -495,11 +501,14 @@ pinned SDK for full setup. `--component prepare` checks Python/platform only;
 native source compilation and preference conversion additionally need Docker
 and Node respectively. These checks do not validate device enrollment.
 
-CI has seven job definitions (ten checks after expanding the Linux matrix):
+CI has nine job definitions (ten checks after expanding the Python matrix):
 
-- `web-and-offline`: Node 22/24 × Python 3.12/3.14 on Ubuntu 24.04. Dependency,
-  privacy, setup/recovery, telemetry receiver, WebView and Node/Chromium tests,
-  plus unsigned web reproducibility. `dotnet` calls are blocked in this job.
+- `offline`: Python 3.12/3.14 dependency, setup/recovery and telemetry-receiver
+  tests on Ubuntu 24.04. `dotnet` calls are blocked.
+- `web`: Node 24 WebView and Node/Chromium tests plus unsigned web
+  reproducibility. Python 3.12 supports the harnesses; `dotnet` calls are blocked.
+- `static-checks`: one shared privacy, ES5, Ruff and Prettier gate rather than
+  repeating those checks across the runtime matrix.
 - `managed`: three retained C# adapter/relay harnesses and managed cross-path builds with the pinned SDK.
 - `root-native-launcher`: ARM launcher builds, native collector checks, native
   protocol/fault/recovery and slow-I/O tests.

@@ -10,16 +10,31 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
-  web-and-offline:
+  sdk-systemd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -t couchroot-systemd-tests -f tests/systemd/Dockerfile .
+      - run: |
+          docker run -d --name couchroot-systemd-tests --network none --privileged \
+            --cgroupns private --tmpfs /run --tmpfs /tmp \
+            --mount type=bind,src="$PWD",dst=/src,readonly couchroot-systemd-tests
+          for attempt in $(seq 1 30); do
+            docker exec couchroot-systemd-tests systemctl is-system-running --wait && break
+            sleep 1
+          done
+          docker exec -w /src couchroot-systemd-tests python3 -m unittest discover -s tests -p sdk_systemd_test.py
+          docker exec -w /src couchroot-systemd-tests python3 -m unittest discover -s tests -p qn90a_ssh_systemd_test.py
+      - if: always()
+        run: docker rm -f couchroot-systemd-tests
+  offline:
     strategy:
       fail-fast: false
       matrix:
-        node: [22, 24]
-        python: ["3.12", "3.14"]
+        python: ['3.12', '3.14']
     runs-on: ubuntu-24.04
-    # Chromium's system-font downloads can take 13 minutes on hosted mirrors.
-    # Leave time for the full test suite after dependency installation.
-    timeout-minutes: 20
+    timeout-minutes: 10
     env:
       SAMSUNG_TV_TOOLKIT: ${{ github.workspace }}/.ci/empty-tv-toolkit
       TV_SETUP_STATE: ${{ github.workspace }}/.ci/tv-state
@@ -31,9 +46,11 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: tvsetup/requirements.txt
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version: 24
       # Hosted runners may have .NET preinstalled. Fail if this job invokes it.
       - name: Block managed tooling in the SDK-free checks
         run: |
@@ -48,15 +65,43 @@ jobs:
           echo "$RUNNER_TEMP/no-dotnet" >> "$GITHUB_PATH"
       - run: python -m pip install -r tvsetup/requirements.txt
       - run: python scripts/check-dependencies.py --component offline
-      - run: python scripts/check-dependencies.py --component web
-      - run: python scripts/privacy-audit.py --check
       - run: python -m unittest discover -s tests -p '*_test.py'
       - run: python -m unittest discover -s telemetry/s90d/tests
+      - name: Verify no managed tooling was invoked
+        run: test ! -e "$RUNNER_TEMP/dotnet-invoked"
+  web:
+    runs-on: ubuntu-24.04
+    # Chromium's system-font downloads can take 13 minutes on hosted mirrors.
+    # Leave time for the full test suite after dependency installation.
+    timeout-minutes: 20
+    env:
+      SAMSUNG_TV_TOOLKIT: ${{ github.workspace }}/.ci/empty-tv-toolkit
+      TV_SETUP_STATE: ${{ github.workspace }}/.ci/tv-state
+      PYTHONWARNINGS: default
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Block managed tooling in the SDK-free checks
+        run: |
+          mkdir -p "$RUNNER_TEMP/no-dotnet"
+          cat > "$RUNNER_TEMP/no-dotnet/dotnet" <<'SH'
+          #!/bin/sh
+          touch "$RUNNER_TEMP/dotnet-invoked"
+          echo '.NET belongs in the managed job' >&2
+          exit 1
+          SH
+          chmod +x "$RUNNER_TEMP/no-dotnet/dotnet"
+          echo "$RUNNER_TEMP/no-dotnet" >> "$GITHUB_PATH"
       - run: npm ci
-      - run: npm run check:web-es5
-      - run: python -m pip install --require-hashes -r .github/requirements-format.txt
-      - run: ruff format --check tvsetup scripts
-      - run: npm run format:check
+      - run: python scripts/check-dependencies.py --component web
       - name: Resolve Playwright version
         id: playwright
         run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
@@ -83,6 +128,28 @@ jobs:
       - run: python scripts/check-reproducible.py --component web
       - name: Verify no managed tooling was invoked
         run: test ! -e "$RUNNER_TEMP/dotnet-invoked"
+  static-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/requirements-format.txt
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: python -m pip install --require-hashes -r .github/requirements-format.txt
+      - run: npm ci
+      - run: python scripts/privacy-audit.py --check
+      - run: npm run check:web-es5
+      - run: ruff format --check tvsetup scripts
+      - run: npm run format:check
   macos-setup:
     runs-on: macos-14
     timeout-minutes: 10
@@ -96,6 +163,8 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
+          cache: pip
+          cache-dependency-path: tvsetup/requirements.txt
       - run: python -m pip install -r tvsetup/requirements.txt
       - run: python -m unittest discover -s tests -p 'tv_setup_*_test.py'
       - run: python -m unittest discover -s tests -p 'installer_test.py'

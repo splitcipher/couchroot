@@ -160,12 +160,12 @@ static J *helper_operation(J *request, const char *op) {
         h = &helpers[i];
     if (!h)
       return failure("Unknown helper");
-    pthread_mutex_lock(&jobs_mutex);
+    recovery_mutex_lock(&jobs_mutex);
     int active = 0;
     for (int i = 0; i < 16; i++)
       if (jobs[i].id[0] && !jobs[i].finished)
         active = 1;
-    pthread_mutex_unlock(&jobs_mutex);
+    recovery_mutex_unlock(&jobs_mutex);
     if (active)
       return failure("Active jobs must finish before releasing helper views");
     if (!helper_remove(h))

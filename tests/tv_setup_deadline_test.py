@@ -1,6 +1,7 @@
 """Global observation budgets, lost reboot replies and actual host process cleanup."""
 import copy
 import errno
+import os
 import signal
 import subprocess
 import json
@@ -79,6 +80,183 @@ class RebootDeadlineTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):reboot_verify(profile('s90d'),tv,Path(tmp),30)
             self.assertEqual(len(calls),1)
             self.assertEqual(read_json(Path(tmp)/'reboot-verification.json')['phase'],'unverified')
+
+    def test_reboot_verify_scoped_components_does_not_hang_on_drifted_telemetry(self):
+        from tvsetup import observation
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = Clock()
+            before, calls, tv = self.initial('qn90a')
+            after = copy.deepcopy(before)
+            after['boot'] = 'new-boot'
+            after['boot_status'] = json.dumps(dict(boot='new-boot', accepted=True, outcome='foreground-confirmed', entered=12))
+            # Telemetry is drifted / not sending on the new boot.
+            after['telemetry_status'] = ''
+            nas = Mock(settings={'host': 'nas.invalid'})
+            nas.verify.side_effect = AssertionError('NAS must not be queried when telemetry/dashboard are unselected')
+
+            def run_subproc(cmd, **kwargs):
+                # Execute observation.main() logic in-process using fake transport.
+                req_path, resp_path = Path(cmd[3]), Path(cmd[4])
+                data = read_json(req_path)
+                ver = verification(data['profile'], after, data.get('components'))
+                if data.get('nas') is not None:
+                    nas.verify('qn90a', after['boot'], True)
+                resp_path.write_text(json.dumps(dict(boot=after['boot'], verification=ver)))
+                return ''
+
+            with (
+                patch('tvsetup.cli.time.monotonic', clock.monotonic),
+                patch('tvsetup.cli.time.sleep', clock.sleep),
+                patch('tvsetup.observation.run', side_effect=run_subproc),
+            ):
+                result = reboot_verify(profile('qn90a'), tv, Path(tmp), 60, nas=nas, components=['startup'])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(clock.now, 5)  # returned on first poll, did NOT hang until 60s
+            self.assertIn('startup', result)
+            self.assertNotIn('telemetry', result)
+            nas.verify.assert_not_called()
+
+    def test_reboot_verify_bounds_single_attempt_and_reports_specific_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = Clock()
+            before, calls, tv = self.initial('qn90a')
+            budgets = []
+            def obs_fail(p, evidence, nas, remaining, components=None):
+                budgets.append(remaining)
+                clock.now += 10
+                return {
+                    'boot': 'new-boot',
+                    'verification': {
+                        'startup': 'autonomous startup not established',
+                        'scope': 'test',
+                    },
+                }
+            with (
+                patch('tvsetup.cli.time.monotonic', clock.monotonic),
+                patch('tvsetup.cli.time.sleep', clock.sleep),
+                patch('tvsetup.cli.observe', side_effect=obs_fail),
+            ):
+                with self.assertRaisesRegex(Refused, r'not verified within deadline.*startup: autonomous startup not established'):
+                    reboot_verify(profile('qn90a'), tv, Path(tmp), 120, components=['startup'])
+            # Single observation attempt is bounded below full 120s budget.
+            self.assertTrue(all(b <= 45 for b in budgets), budgets)
+
+    def test_reboot_verify_checks_ad_markers_when_selected(self):
+        from tvsetup import qn90a_markers as markers
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = Clock()
+            before, calls, tv = self.initial('qn90a')
+            after = copy.deepcopy(before)
+            after['boot'] = 'new-boot'
+            after['boot_status'] = json.dumps(dict(boot='new-boot', accepted=True, outcome='foreground-confirmed', entered=12))
+            for fam, spec in markers.FAMILIES.items():
+                after['files'][spec['marker']] = markers.marker_sha256(fam)
+            after['ad_marker_units'] = {
+                svc: {'active': 'inactive', 'sub': 'dead', 'condition': 'no', 'pid': '0'}
+                for fam in markers.FAMILIES
+                for svc in markers.FAMILIES[fam]['service_names']
+            }
+            def run_subproc(cmd, **kwargs):
+                req_path, resp_path = Path(cmd[3]), Path(cmd[4])
+                data = read_json(req_path)
+                ver = verification(data['profile'], after, data.get('components'))
+                resp_path.write_text(json.dumps(dict(boot=after['boot'], verification=ver)))
+                return ''
+            with (
+                patch('tvsetup.cli.time.monotonic', clock.monotonic),
+                patch('tvsetup.cli.time.sleep', clock.sleep),
+                patch('tvsetup.observation.run', side_effect=run_subproc),
+            ):
+                result = reboot_verify(profile('qn90a'), tv, Path(tmp), 60, components=['startup', 'ad-markers'])
+            self.assertIn('excluded', result['ad-markers'])
+            self.assertNotIn('telemetry', result)
+            rec = read_json(Path(tmp) / 'reboot-verification.json')
+            self.assertEqual(rec['phase'], 'verified')
+            self.assertEqual(rec['connection'], 'connected')
+            self.assertEqual(rec['components'], ['startup', 'ad-markers'])
+
+    def test_reboot_verify_refuses_non_reboot_verifiable_components_before_reboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before, calls, tv = self.initial('qn90a')
+            for bad in (['hub'], ['home', 'airplay'], []):
+                with self.assertRaisesRegex(Refused, 'no post-reboot verification checks'):
+                    reboot_verify(profile('qn90a'), tv, Path(tmp), 60, components=bad)
+            self.assertEqual(calls, [])
+
+    def test_reboot_verify_recovers_after_single_attempt_timeout_and_clears_connection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = Clock()
+            before, calls, tv = self.initial('qn90a')
+            attempt = [0]
+            def obs_flaky(p, evidence, nas, remaining, components=None):
+                attempt[0] += 1
+                if attempt[0] == 1:
+                    clock.now += remaining
+                    raise DeadlineExpired('first poll timed out while rebooting')
+                return {
+                    'boot': 'new-boot',
+                    'verification': {'startup': 'confirmed', 'scope': 'test'},
+                }
+            with (
+                patch('tvsetup.cli.time.monotonic', clock.monotonic),
+                patch('tvsetup.cli.time.sleep', clock.sleep),
+                patch('tvsetup.cli.observe', side_effect=obs_flaky),
+            ):
+                result = reboot_verify(profile('qn90a'), tv, Path(tmp), 120, components=['startup'])
+            self.assertEqual(attempt[0], 2)
+            self.assertEqual(result['startup'], 'confirmed')
+            rec = read_json(Path(tmp) / 'reboot-verification.json')
+            self.assertEqual(rec['connection'], 'connected')
+
+    def test_reboot_verify_reports_still_on_pre_reboot_boot_when_tv_never_reboots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = Clock()
+            before, calls, tv = self.initial('qn90a')
+            obs = lambda p, ev, nas, rem, components=None: {'boot': before['boot'], 'verification': {'startup': 'ok', 'scope': 'test'}}
+            with (
+                patch('tvsetup.cli.time.monotonic', clock.monotonic),
+                patch('tvsetup.cli.time.sleep', clock.sleep),
+                patch('tvsetup.cli.observe', side_effect=obs),
+            ):
+                with self.assertRaisesRegex(Refused, 'still on pre-reboot boot'):
+                    reboot_verify(profile('qn90a'), tv, Path(tmp), 30, components=['startup'])
+
+    def test_observation_main_filters_nas_keys_by_selected_component(self):
+        from tvsetup import observation
+        with tempfile.TemporaryDirectory() as tmp:
+            req = Path(tmp) / 'req.json'
+            resp = Path(tmp) / 'resp.json'
+            after = accepted('qn90a')
+            after['boot'] = 'new-boot'
+            after['telemetry_status'] = json.dumps(dict(boot='new-boot', sent=5, uptime=99, monitoring=True))
+            req.write_text(json.dumps(dict(profile=profile('qn90a'), nas={'host': 'nas.invalid'}, components=['dashboard'])))
+
+            class FakeTransport:
+                def __init__(self, p, ev): pass
+                def __enter__(self): return self
+                def __exit__(self, *a): return False
+                def snapshot(self, privileged=False): return after
+
+            class FakeNAS:
+                def __init__(self, ev, cfg): pass
+                def verify(self, dev, boot, enabled):
+                    return {'receiver': 'current-boot ingestion not verified', 'dashboard': 'history ok'}
+
+            prev_umask = os.umask(0o022)
+            os.umask(prev_umask)
+            try:
+                with (
+                    patch.dict(os.environ, {}, clear=False),
+                    patch.object(sys, 'argv', ['observation', str(req), str(resp)]),
+                    patch('tvsetup.cli.default_transport', FakeTransport),
+                    patch('tvsetup.nas.NAS', FakeNAS),
+                ):
+                    observation.main()
+            finally:
+                os.umask(prev_umask)
+            out = read_json(resp)
+            self.assertEqual(set(out['verification']), {'dashboard', 'scope'})
+            self.assertNotIn('receiver', out['verification'])
 
 
 class ProcessSupervisorTests(unittest.TestCase):

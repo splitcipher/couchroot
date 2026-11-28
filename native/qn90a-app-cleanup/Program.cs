@@ -14,7 +14,7 @@ class AppCleanup {
  const string ReviewedVersion = "5.10.10";
 #elif HOME_CLEANUP_2
  const string App = "LImG0QPABV.QXHMarketplace";
- const string ReviewedVersion = "2.2.17";
+ const string ReviewedVersion = "2.2.18";
 #elif HOME_CLEANUP_3
  const string App = "jAfAs7yVDX.TheSix";
  const string ReviewedVersion = "1.7.3";
@@ -26,7 +26,7 @@ class AppCleanup {
  const string ReviewedVersion = "0.8.8";
 #elif HOME_CLEANUP_6
  const string App = "GHI3a0zMSx.XboxGamePass";
- const string ReviewedVersion = "4.55.698";
+ const string ReviewedVersion = "4.55.962";
 #elif HOME_CLEANUP_7
  const string App = "IewQEY143t.GoogleDuoWeb";
  const string ReviewedVersion = "1.9.21";

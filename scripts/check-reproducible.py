@@ -27,8 +27,16 @@ if component in ("web", "all"):
     scripts.extend(
         [["scripts/package.py", "--device", device] for device in ("s90d", "qn90a")]
     )
+# A local run must snapshot the working tree, not the last committed index:
+# pending source additions are build inputs and pending deletions are not.
+# Ignored products, credentials and device evidence remain excluded.
 files = (
-    subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0")
+    subprocess.check_output(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        cwd=root,
+    )
+    .decode()
+    .split("\0")
 )
 with tempfile.TemporaryDirectory(prefix="tv-source-build-") as tmp:
     clean = Path(tmp).resolve()
@@ -36,6 +44,8 @@ with tempfile.TemporaryDirectory(prefix="tv-source-build-") as tmp:
         source = root / name
         if source.is_symlink():
             raise SystemExit("Refusing symlink in source snapshot: " + name)
+        if not source.exists():
+            continue  # Deleted in this working tree; absent in a clean checkout.
         if not source.is_file():
             raise SystemExit("Tracked source missing: " + name)
         destination = clean / name

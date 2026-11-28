@@ -1,5 +1,21 @@
 # Couchroot owner operations
 
+For day-to-day checks and updates on the QN90A, use the host-key-pinned root
+[SSH control plane](ssh-control-plane.md) first by setting
+`TV_SETUP_SSH_STATE=PRIVATE_SSH_STATE` before running `bin/tv-setup` or
+`bin/deploy-ui`. Unset the variable to fall back to SDB (required for first-time
+setup, reviewed app cleanup, SSH service upgrades or rollbacks, and recovery;
+see [when to use SDB instead](ssh-control-plane.md#when-to-use-sdb-instead)). On
+the S90D, SDB remains the primary transport because SSH is offline preparation
+only.
+
+Boot start of the supervised QN90A SSH service has been observed on one boot
+only, and neither a `bin/deploy-ui` update nor a package rollback over SSH has
+been exercised on a TV (see
+[qualification status](ssh-control-plane.md#qualification-status)). Keep
+Developer Mode pointed at the management computer until SSH start has repeated
+across several boots so SDB remains available as a recovery path.
+
 For current UI updates, use [UI deployment](ui-deployment.md). Full installation
 and recovery use [tv-setup](tv-setup.md). The signing and rollback records below
 describe historical procedures and evidence. The direct SDB addresses below are
@@ -76,8 +92,10 @@ npm run dev
 
 Before preparing a release, run `npm test`, inspect `npm run screenshots`, and
 build the unsigned WGT with `npm run package`. Signing and installation follow
-below. This document's commands target the S90D; use the
-[QN90A record](../lab/devices/qn90a/README.md) for that TV's profile and device procedures.
+below. The historical commands below target the S90D; on the QN90A, use the
+[SSH control plane](ssh-control-plane.md) first (with SDB as fallback) and see
+the [QN90A record](../lab/devices/qn90a/README.md) for its profile and device
+procedures.
 
 The app IDs are from this TV's package registry, and each target was separately
 launched through app_launcher during the previous investigation:

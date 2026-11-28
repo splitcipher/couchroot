@@ -159,3 +159,73 @@ test('native upgrade API journals before dispatch and rejects replay after lost 
  f.tasks.upgrade(request);await tick();await tick();assert.equal(f.tasks.status().state,'unknown');
  assert.throws(()=>f.tasks.upgrade(request));assert.equal(calls,1);assert.equal(f.journal.rows[0].state,'submitted');
 }));
+
+test('SDK host finalization is digest-bound and journaled without a shell operation',()=>fixture(async f=>{
+ const plan={schema:1,model:'qn90a',firmware:'T-NKM2AKUC-2310.0',architecture:'armv7l',boot_id:'00000000-0000-4000-8000-000000000001',code_directory:'/opt/couchroot-native-recovery/'+'a'.repeat(32)+'/code',binary_sha256:'b'.repeat(64),expected:'127.0.0.1',target:'192.0.2.30',tag:'c'.repeat(32),delay_seconds:120};
+ const {json}=require('../agent/service/native-rescue'),{hash}=require('../agent/service/policy');
+ const request={id:'sdk-host-request-0001',action:'retire',plan,plan_sha256:hash(json(plan)),worker_sha256:'d'.repeat(64)};
+ f.agent.status=()=>({device:'qn90a',connected:true,worker_ready:true,selected_implementation:'native-prototype',admission_held:false});
+ let calls=0;f.agent.nativeSdkHost=async value=>{calls++;assert.equal(value,request);assert.equal(f.journal.rows.at(-1).state,'submitted');return {action:'retire',tag:plan.tag};};
+ for(const bad of [{...request,command:'id'},{...request,plan_sha256:'0'.repeat(64)},{...request,action:'exec'}])assert.throws(()=>f.tasks.sdkHost(bad));
+ assert.equal(f.journal.rows.length,0);
+ assert.equal(f.tasks.sdkHost(request).state,'submitted');await tick();await tick();
+ assert.equal(calls,1);assert.equal(f.tasks.status().state,'completed');assert.equal(f.tasks.status().kind,'native.sdk-host-retire');
+ assert.throws(()=>f.tasks.sdkHost(request),/already submitted/);
+}));
+
+test('structured Hub operations are closed, journaled and never replayed',()=>fixture(async f=>{
+ const request={id:'hub-native-request-01',action:'snapshot',model:'qn90a',firmware:'T-NKM2AKUC-2310.0',architecture:'armv7l',boot_id:'00000000-0000-4000-8000-000000000001'};
+ f.agent.status=()=>({device:'qn90a',connected:true,worker_ready:true,selected_implementation:'native-prototype',admission_held:false});
+ let calls=0;f.agent.nativeHub=async value=>{calls++;assert.equal(value,request);assert.equal(f.journal.rows.at(-1).state,'submitted');return {snapshot:{device:'qn90a'}};};
+ for(const bad of [{...request,command:'id'},{...request,action:'exec'},{...request,model:'s90d'}])assert.throws(()=>f.tasks.hub(bad));
+ assert.equal(f.journal.rows.length,0);
+ assert.equal(f.tasks.hub(request).state,'submitted');await tick();await tick();
+ assert.equal(calls,1);assert.equal(f.tasks.status().kind,'native.hub-snapshot');assert.equal(f.tasks.status().state,'completed');
+ assert.throws(()=>f.tasks.hub(request),/already submitted/);assert.equal(calls,1);
+}));
+
+for (const name of ['upgrade', 'recoverUpgrade', 'sdkHost', 'hub', 'rehearse', 'migrate', 'resumeNative', 'returnManaged', 'cleanupRestart', 'resume']) {
+  test(name + ' fails closed on audit admission and reports settlement', () => fixture(async f => {
+    let executed = 0;
+    const action = async () => { executed++; return {}; };
+    Object.assign(f.agent, {upgradeNative: action, recoverNativeUpgrade: action,
+      nativeSdkHost: action, nativeHub: action, rehearseNative: action, migrateNative: action,
+      resumeNativeActivation: action, returnManaged: action, cleanupRestart: action,
+      resumeManagedActivation: action});
+    let request = {...value};
+    if (name === 'upgrade') request = {id:value.id, review_sha256:'a'.repeat(64), target:'previous'};
+    if (name === 'recoverUpgrade') request = {id:value.id};
+    if (name === 'cleanupRestart') request = {id:value.id, transaction_id:'c'.repeat(32)};
+    if (name === 'returnManaged') {
+      f.agent.status = () => ({connected:true, worker_ready:true, selected_implementation:'native-prototype', admission_held:false, native_runtime:{transaction_id:'c'.repeat(32)}});
+      request = {id:value.id, runtime_sha256:value.runtime_sha256};
+    }
+    if (name === 'resumeNative' || name === 'resume') {
+      const original = name === 'resumeNative' ? 'migrate' : 'rehearse';
+      const method = name === 'resumeNative' ? 'migrateNative' : 'rehearseNative';
+      f.agent[method] = async () => { throw Error('interrupted activation'); };
+      f.tasks[original](value); await tick(); await tick();
+      request = {id:'audit-resume-request-0001', [name === 'resumeNative' ? 'migration_id' : 'rehearsal_id']:value.id};
+    }
+    if (name === 'sdkHost' || name === 'hub') {
+      f.agent.status = () => ({device:'qn90a', connected:true, worker_ready:true, selected_implementation:'native-prototype', admission_held:false});
+      const base = {model:'qn90a', firmware:'T-NKM2AKUC-2310.0', architecture:'armv7l', boot_id:'00000000-0000-4000-8000-000000000001'};
+      if (name === 'hub') request = {...base, id:value.id, action:'snapshot'};
+      else {
+        const {json} = require('../agent/service/native-rescue'), {hash} = require('../agent/service/policy');
+        const plan = {...base, schema:1, code_directory:'/opt/couchroot-native-recovery/'+'a'.repeat(32)+'/code', binary_sha256:'b'.repeat(64), expected:'127.0.0.1', target:'192.0.2.30', tag:'c'.repeat(32), delay_seconds:120};
+        request = {id:value.id, action:'retire', plan, plan_sha256:hash(json(plan)), worker_sha256:'d'.repeat(64)};
+      }
+    }
+    const count = f.journal.rows.length;
+    assert.throws(() => f.tasks[name](request, {beforeStart() { throw Error('audit unavailable'); }}), /audit unavailable/);
+    await tick();
+    assert.equal(executed, 0);
+    assert.equal(f.journal.rows.length, count);
+    const events = [];
+    f.tasks[name](request, {beforeStart() { events.push('accepted'); }, settled(state) { events.push(state); }});
+    await tick(); await tick();
+    assert.equal(executed, 1);
+    assert.deepEqual(events, ['accepted', 'completed']);
+  }));
+}

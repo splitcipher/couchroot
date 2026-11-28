@@ -1,0 +1,35 @@
+# Restart supervisor for the managed SSH service. Fed to /bin/sh on standard
+# input by the hash-checked HitComp entry, so it is never opened by name.
+# One supervisor per boot; it restarts only faults a restart can cure.
+PATH=@PATH@; export PATH
+P=@REMOTE@
+R=@RUNTIME@
+umask 077
+test ! -L "$R" || exit 1
+test -d "$R" || mkdir -m 700 "$R" || exit 1
+test "$(stat -c '%a:%u:%g' "$R")" = 700:0:0 || exit 1
+chsmack -a _ "$R" 2>/dev/null
+# Descriptor 8 is the singleton lock; the service must not inherit it.
+exec 8>>"$R/supervisor.lock" || exit 1
+@FLOCK@ -n 8 || exit 0
+exec >>"$P/service.log" 2>&1
+quick=0
+while :; do
+  if test -e "$R/stop"; then echo "supervisor: stop requested"; exit 0; fi
+  test "$(sha256sum @DOTNET@ | cut -d ' ' -f1)" = @HOST_SHA256@ || { echo "supervisor: runtime host changed"; exit 1; }
+  test "$(sha256sum "$P/SshService.dll" | cut -d ' ' -f1)" = @SERVICE_SHA256@ || { echo "supervisor: service payload changed"; exit 1; }
+  read began _ <@UPTIME@
+  @DOTNET@ "$P/SshService.dll" --bind @BIND@ --port @PORT@ --host-key "$P/ssh_host_rsa_key" --authorized-key "$P/authorized_keys" --pid-file "$R/service.pid" </dev/null 8>&-
+  rc=$?
+  read ended _ <@UPTIME@
+  case "$rc" in
+    0) echo "supervisor: orderly shutdown"; exit 0;;
+    64) echo "supervisor: configuration error or another instance; not restarting"; exit 0;;
+  esac
+  if test -e "$R/stop"; then echo "supervisor: stop requested"; exit 0; fi
+  # Back off while it keeps failing quickly; a run of a minute resets it.
+  if test "${ended%.*}" -ge "$(( ${began%.*} + 60 ))"; then quick=0; else quick=$((quick+1)); fi
+  case "$quick" in 0|1) delay=2;; 2) delay=5;; 3) delay=15;; *) delay=60;; esac
+  echo "supervisor: service exited rc=$rc after $(( ${ended%.*} - ${began%.*} ))s; restart in ${delay}s"
+  sleep "$delay"
+done

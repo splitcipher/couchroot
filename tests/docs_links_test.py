@@ -19,7 +19,7 @@ class DocsLinksTests(unittest.TestCase):
     def check(self):
         return docs.check(self.root, {p.relative_to(self.root) for p in self.root.rglob('*') if p.is_file()})
     def test_repository_links_and_index(self):
-        # web-and-offline already runs this discovery suite; do not edit the
+        # The offline CI matrix already runs this discovery suite; do not edit the
         # workflow currently owned by the pending platform PR.
         subprocess.run([sys.executable, str(docs.ROOT/"scripts/check-docs.py")], check=True, cwd=docs.ROOT)
     def test_relative_links_reference_links_images_and_html_anchors(self):

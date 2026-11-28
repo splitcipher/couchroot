@@ -18,7 +18,7 @@ def python_sources():
     try:
         listed = subprocess.run(['git', 'ls-files', '-z', '--', '*.py'], cwd=ROOT, check=True,
                                 capture_output=True).stdout.decode().split('\0')
-        return sorted(ROOT / name for name in listed if name)
+        return sorted(ROOT / name for name in listed if name and (ROOT / name).is_file())
     except (OSError, subprocess.CalledProcessError):
         return sorted(p for p in ROOT.rglob('*.py') if 'node_modules' not in p.parts)
 

@@ -14,6 +14,16 @@
   var bridge = HubBridge.create(window.tizen);
   bootMark('bridge-created');
   var model = HubModel;
+  var inputBridge = HubInputs.create(window.tizen, function (ok, fail) {
+    if (window.HubDevice) { HubDevice.identify(window.tizen, ok, fail); }
+    else {
+      var error = new Error('TV identity unavailable.');
+      error.unsupported = true;
+      error.code = 'unsupported';
+      fail(error);
+    }
+  });
+  var inputs = [], inputsById = Object.create(null), inputTimer, inputDeadline, inputRequest = 0, inputBusy = false, inputWarning = false, inputsUnsupported = false, inputsDirty = false;
   var storage;
   try { storage = window.localStorage; } catch (_) { storage = { getItem: function () { throw new Error('Storage unavailable'); }, setItem: function () { throw new Error('Storage unavailable'); } }; }
   bootMark('storage-opened');
@@ -81,7 +91,7 @@
     var line = document.getElementById(mode === 'settings' || mode === 'reset' ? 'settings-status' : mode === 'move' ? 'move-status' : mode === 'home' ? 'status' : 'editor-status');
     line.textContent = text; line.classList.toggle('error', !!(text && error)); wakeMenu();
   }
-  function canDim() { return idleFade && mode === 'home' && !document.hidden && favorites.length && !menu.contains(document.activeElement) && !document.getElementById('status').textContent; }
+  function canDim() { return idleFade && mode === 'home' && !document.hidden && (favorites.length || inputs.length) && !menu.contains(document.activeElement) && !document.getElementById('status').textContent; }
   function wakeMenu() {
     clearTimeout(idleTimer); menu.classList.remove('idle');
     if (canDim()) { idleTimer = setTimeout(function () { if (canDim()) { menu.classList.add('idle'); } }, 8000); }
@@ -102,7 +112,7 @@
   document.addEventListener('focusin', wakeMenu);
   document.addEventListener('pointerdown', wakeMenu, true);
 
-  function find(id) { return catalogById[id]; }
+  function find(id) { return catalogById[id] || inputsById[id]; }
   function focus(button) {
     if (!button || button === document.activeElement) { return; }
     button.focus({ preventScroll: true }); reveal(button);
@@ -137,6 +147,17 @@
       key.textContent = pair[0]; item.appendChild(key); item.appendChild(document.createTextNode(pair[1])); target.appendChild(item);
     });
   }
+  function updateHomeHint(target) {
+    var tile = grid.contains(target), action = 'Select';
+    if (target === emptyAdd) { action = 'Add apps'; }
+    else if (tile) { action = target.dataset.input ? 'Switch input' : target.classList.contains('unavailable') ? 'Edit' : 'Open'; }
+    else if (target === edit) { action = 'Edit'; }
+    else if (target === home || target === settings) { action = 'Open'; }
+    else if (target === undoRemove) { action = 'Undo'; }
+    var help = [['↑ ↓ ← →', 'Choose'], ['OK', action]];
+    if (holdToEdit && tile && !target.dataset.input && !target.classList.contains('unavailable')) { help.push(['Hold OK', 'Edit']); }
+    keys(document.getElementById('home-hint'), help);
+  }
   function note(text) {
     var p = document.createElement('p'); p.className = 'list-note'; p.textContent = text; list.appendChild(p);
   }
@@ -151,6 +172,7 @@
   }
   function refresh(after) {
     clearTimeout(startupDiscoveryTimer); window.removeEventListener('focus', scheduleStartupDiscovery);
+    refreshInputs();
     if (discoveryBusy) { return; }
     bootMark('discovery-start');
     discoveryBusy = true;
@@ -220,14 +242,14 @@
       if (failed) { showLaunchError(app, text); }
     }
     launchTimer = setTimeout(function () { finish(accepted ? 'The TV accepted the request, but Hub is still on screen. You can try again.' : app.name + ' did not respond. You can try again.', true); }, 10000);
-    bridge.launchApp(app, function (result) {
+    (app.kind === 'input' ? inputBridge.launch : bridge.launchApp)(app, function (result) {
       if (current !== attempt) { return; }
       if (result.preview) { finish('Preview: ' + result.name + ' would open on the TV.'); }
       // Samsung Home can open as a partial overlay without hiding Hub (QN90A).
       else if (app.id === HubBridge.apps.home.id) { finish(''); }
       else { accepted = true; } // API acceptance is not proof that the foreground has changed.
     }, function () {
-      finish('Try again, or choose another app from Samsung Home.', true);
+      finish(app.kind === 'input' ? 'Check the HDMI connection and try again, or choose the input from Samsung Home.' : 'Try again, or choose another app from Samsung Home.', true);
     });
   }
   function clearLaunchLabel() {
@@ -255,6 +277,18 @@
   launchHome.addEventListener('click', function () { closeLaunchError(); launch(HubBridge.apps.home); });
   function appTile(app) {
     var b;
+    if (app.kind === 'input') {
+      b = document.createElement('button'); b.className = 'tile input-tile';
+      var look = HubConsoleArt.get(app.detectedName), scene = look || HubConsoleArt.fallback(), symbol;
+      if (look) { b.classList.add('console-tile', 'console-' + look.family); }
+      b.style.setProperty('--accent', scene.accent);
+      symbol = document.createElement('img'); symbol.className = look ? 'input-art console-art' : 'input-art'; symbol.alt = ''; symbol.src = scene.src;
+      symbol.onerror = function () { symbol.style.visibility = 'hidden'; };
+      var name = document.createElement('span'); name.className = 'input-name'; name.textContent = app.name;
+      if (app.name.length > 20) { name.classList.add('long'); }
+      var detail = document.createElement('span'); detail.className = 'input-detail'; detail.textContent = look || app.detectedName ? 'HDMI ' + app.number : 'Connected input';
+      b.appendChild(symbol); b.appendChild(name); b.appendChild(detail); return b;
+    }
       if (templates[app.id]) { b = templates[app.id].cloneNode(true); }
       else {
         var look = HubPresentation.get(app);
@@ -299,31 +333,37 @@
     launchDialog.hidden = true; failedApp = null;
     telemetryDialog.hidden = true;
     resetLaunchMotion(); mode = forMove ? 'move' : 'home'; editor.hidden = true; settingsDialog.hidden = true; resetDialog.hidden = true;
-    var apps = forMove ? moving : favorites;
-    var signature = JSON.stringify([compact, !!forMove, apps.map(function (saved) { var app = find(saved.id); return [saved.id, app ? app.name : saved.name, app && app.icon, discovered && !app]; })]);
+    var apps = forMove ? moving : favorites.concat(inputs);
+    var signature = JSON.stringify([compact, !!forMove, apps.map(function (saved) { var app = find(saved.id); return [saved.id, app ? app.name : saved.name, app && app.icon, app && app.detectedName, discovered && !app]; })]);
     if (signature !== homeSignature) {
       grid.textContent = ''; homeSignature = signature;
       apps.forEach(function (saved) {
       var installed = find(saved.id), app = installed || saved, b;
       b = appTile(app);
-      b.dataset.id = saved.id; b.setAttribute('aria-label', (forMove ? 'Move ' : 'Open ') + app.name);
-      if (discovered && !installed) {
-        b.classList.add('unavailable'); var label = document.createElement('span'); label.className = 'unavailable-label'; label.textContent = 'Unavailable · Edit apps to remove'; b.appendChild(label);
+      b.dataset.id = saved.id;
+      if (app.kind === 'input') { b.dataset.input = String(app.number); }
+      var unavailable = discovered && !installed;
+      b.setAttribute('aria-label', forMove ? 'Move ' + app.name : app.kind === 'input' ? 'Switch to ' + app.name : unavailable ? app.name + ' unavailable. Edit shortcut' : 'Open ' + app.name);
+      if (unavailable) {
+        b.classList.add('unavailable'); var label = document.createElement('span'); label.className = 'unavailable-label'; label.textContent = 'Unavailable · OK to edit'; b.appendChild(label);
       }
       b.addEventListener('focus', function () { if (mode === 'home') { rememberSelection(saved.id); } });
-      b.addEventListener('click', function () { if (mode === 'move') { if (saved.id === chosen) { finishMove(); } } else { launch(find(saved.id) || saved); } }); grid.appendChild(b);
+      b.addEventListener('click', function () {
+        if (mode === 'move') { if (saved.id === chosen) { finishMove(); } }
+        else if (unavailable) { chosen = saved.id; renderOptions('home'); }
+        else { launch(find(saved.id) || saved); }
+      }); grid.appendChild(b);
       });
     }
     var tiles = Array.prototype.slice.call(grid.children);
     var columns = Math.min(apps.length || 2, compact ? 4 : 3), rows = [];
-    grid.classList.toggle('many', columns >= 3); grid.classList.toggle('compact', columns === 4); grid.classList.toggle('single', favorites.length === 1);
+    grid.classList.toggle('many', columns >= 3); grid.classList.toggle('compact', columns === 4); grid.classList.toggle('single', apps.length === 1);
     grid.classList.toggle('reordering', !!forMove);
     for (var i = 0; i < tiles.length; i += columns) { rows.push(tiles.slice(i, i + columns)); }
     if (!tiles.length) { rows.push([emptyAdd]); }
     undoRemove.hidden = !removedShortcut;
     rows.push(removedShortcut ? [edit, home, settings, undoRemove] : [edit, home, settings]);
     menu.hidden = !!forMove; moveBanner.hidden = !forMove; moveControls.hidden = !forMove;
-    keys(document.getElementById('home-hint'), holdToEdit ? [['↑ ↓ ← →', 'Choose'], ['OK', 'Open'], ['Hold OK', 'Edit']] : [['↑ ↓ ← →', 'Choose'], ['OK', 'Open']]);
     grid.hidden = !tiles.length; document.getElementById('empty-home').hidden = !!tiles.length;
     var selected = tiles.filter(function (b) { return b.dataset.id === target; })[0];
     if (forMove) {
@@ -334,6 +374,7 @@
       updateMovePosition(); setNav([[selected], [moveCancel, moveSave]], selected);
     } else {
       setNav(rows, target === 'edit' ? edit : target === 'settings' ? settings : target === 'home' ? home : target === 'undo' && removedShortcut ? undoRemove : selected);
+      updateHomeHint(document.activeElement);
     }
     wakeMenu(); updateClock();
   }
@@ -415,8 +456,9 @@
     cancelHold(); optionsOrigin = origin || 'edit';
     var app = favorites.filter(function (a) { return a.id === chosen; })[0];
     if (!app) { renderEdit(); return; }
+    var unavailable = discovered && !find(app.id);
     mode = 'options'; editorFrame(app.name, [['↑ ↓', 'Choose'], ['OK', 'Select'], ['Back', optionsOrigin === 'home' ? 'Home' : 'Edit apps']]);
-    previewApp(app, 'Pick a new position with the arrows, then press OK to save.');
+    previewApp(app, unavailable ? 'This app is no longer installed. Remove its shortcut, or keep it while you check the TV.' : 'Pick a new position with the arrows, then press OK to save.');
     var move = row('↕', 'Move', 'Change its place on Home', function () { moving = favorites.slice(); moveIndex = favorites.findIndex(function (a) { return a.id === chosen; }); renderMove(); });
     var remove = row('−', 'Remove from Home', 'The app stays installed', function () {
       var index = favorites.findIndex(function (a) { return a.id === chosen; });
@@ -426,10 +468,10 @@
     });
     var cancel = row('←', 'Back', '', returnFromOptions);
     remove.classList.add('danger');
-    [[move, 'Pick a new position with the arrows, then press OK to save.'], [remove, 'Removing this shortcut keeps the app installed. Add it again any time.'], [cancel, 'Return to your shortcuts without changes.']].forEach(function (item) {
+    [[move, 'Pick a new position with the arrows, then press OK to save.'], [remove, unavailable ? 'This app is no longer installed. Remove its shortcut, or keep it while you check the TV.' : 'Removing this shortcut keeps the app installed. Add it again any time.'], [cancel, 'Return to your shortcuts without changes.']].forEach(function (item) {
       item[0].addEventListener('focus', function () { document.getElementById('preview-detail').textContent = item[1]; }); list.appendChild(item[0]);
     });
-    setNav([[move], [remove], [cancel]]);
+    setNav([[move], [remove], [cancel]], unavailable ? remove : move);
   }
   function renderMove() {
     renderHome(chosen, true); message('');
@@ -507,6 +549,7 @@
     document.getElementById('start-value').textContent = startOnLast ? 'Last selected' : 'First favorite';
     document.getElementById('hold-value').textContent = holdToEdit ? 'On' : 'Off'; holdSetting.setAttribute('aria-pressed', String(holdToEdit));
     document.getElementById('settings-status').textContent = '';
+    document.getElementById('settings-version').textContent = bridge.installedVersion() || 'Unavailable';
     setNav(settingsRows, target || soundSetting);
     settingPreview((target || soundSetting).id);
   }
@@ -585,7 +628,10 @@
   function activate(b) {
     b.classList.add('pressed'); setTimeout(function () { b.classList.remove('pressed'); }, 120); feedback.play('SELECT'); b.click();
   }
-  document.addEventListener('focusin', function () { if (heldButton && heldButton !== document.activeElement) { cancelHold(); } });
+  document.addEventListener('focusin', function () {
+    if (mode === 'home') { updateHomeHint(document.activeElement); }
+    if (heldButton && heldButton !== document.activeElement) { cancelHold(); }
+  });
   window.addEventListener('blur', cancelHold);
   edit.addEventListener('click', openEditor);
   emptyAdd.addEventListener('click', openPicker);
@@ -601,7 +647,7 @@
       event.preventDefault();
       if (event.repeat || heldButton || document.activeElement.tagName !== 'BUTTON') { return; }
       var activated = document.activeElement;
-      if (holdToEdit && mode === 'home' && grid.contains(activated) && !busy) {
+      if (holdToEdit && mode === 'home' && grid.contains(activated) && !activated.dataset.input && !busy) {
         heldButton = activated; heldButton.classList.add('pressed');
         holdTimer = setTimeout(function () {
           if (heldButton !== activated || document.activeElement !== activated || document.hidden || mode !== 'home') { cancelHold(); return; }
@@ -646,18 +692,51 @@
     }
   }, true);
   document.addEventListener('visibilitychange', function () {
-    clearTimeout(resumeTimer); cancelHold(); saveSelection(); cancelLaunch(); wakeMenu(); updateClock();
+    clearTimeout(resumeTimer); stopInputs(); cancelHold(); saveSelection(); cancelLaunch(); wakeMenu(); updateClock();
     if (!document.hidden) {
       var saved = model.load(storage); favorites = saved.apps; moving = null; renderHome(lastHome); message(saved.warning, true);
       // Give the restored screen a frame before asking the platform for its catalog.
       resumeTimer = setTimeout(function () { refresh(function () { if (mode === 'home') { refreshedHome(); } else if (mode === 'picker') { refreshedPicker(); } else if (mode === 'edit') { markMissing(); } }); }, 150);
     }
   });
-  window.addEventListener('pagehide', saveSelection);
+  window.addEventListener('pagehide', function () { saveSelection(); stopInputs(); });
   function refreshedHome() {
-    if (mode !== 'home' || busy || heldButton) { return; }
+    if (mode !== 'home' || busy || heldButton) { return false; }
     var active = document.activeElement;
     renderHome(active === edit ? 'edit' : active === settings ? 'settings' : active === home ? 'home' : active === undoRemove ? 'undo' : lastHome);
+    return true;
+  }
+  function stopInputs() {
+    clearTimeout(inputTimer); clearTimeout(inputDeadline); ++inputRequest; inputBusy = false;
+  }
+  function refreshInputs() {
+    if (document.hidden || inputBusy || inputsUnsupported) { return; }
+    clearTimeout(inputTimer); inputBusy = true;
+    var request = ++inputRequest;
+    function finish(found, error) {
+      if (request !== inputRequest || !inputBusy) { return; }
+      clearTimeout(inputDeadline); inputBusy = false;
+      var unsupported = !!(error && (error.unsupported || error.code === 'unsupported'));
+      if (unsupported) { inputsUnsupported = true; }
+      var next = found || [];
+      if (JSON.stringify(next) !== JSON.stringify(inputs)) { inputsDirty = true; }
+      // A failed read must not leave stale clickable inputs on Home.
+      inputs = next; inputsById = Object.create(null);
+      inputs.forEach(function (input) { inputsById[input.id] = input; });
+      if (mode === 'home') {
+        if (inputsDirty && refreshedHome()) { inputsDirty = false; }
+        var status = document.getElementById('status');
+        var warning = 'Could not read HDMI inputs. Use Samsung Home or wait for another check.';
+        if (error && !unsupported && window.HubDevice && HubDevice.current() === 's90d' && !busy && !status.textContent) {
+          message(warning, true); inputWarning = true;
+        } else if (!error && inputWarning) {
+          if (status.textContent === warning) { message(''); } inputWarning = false;
+        }
+      }
+      if (!document.hidden && !unsupported) { inputTimer = setTimeout(refreshInputs, 5000); }
+    }
+    inputDeadline = setTimeout(function () { finish([], new Error('Input discovery timed out.')); }, 4000);
+    inputBridge.discover(finish, function (error) { finish([], error); });
   }
   bootMark('handlers-attached');
   document.getElementById('preview').hidden = !bridge.preview; renderHome(startOnLast ? lastHome : ''); message(loaded.warning, true);

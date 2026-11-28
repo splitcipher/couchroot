@@ -222,8 +222,9 @@ source checkout and journals. Use the existing
 [native worker upgrade workflow](native-worker-upgrades.md) and
 [agent enrollment/recovery](../../agent/README.md), never a parallel installer.
 A package update alone does not replace the committed native worker. QN90A exact
-2310.0 still needs its explicit [trial contract](../lab/devices/qn90a/firmware-2310-agent-trial.md);
-ordinary setup remains pinned to 2301.1. Preserve SDK rescue, package identity,
+2310.0 uses the ordinary certified QN90A profile; the historical
+[qualification record](../lab/devices/qn90a/firmware-2310-agent-trial.md) is not a
+separate deployment path. Preserve SDK rescue, package identity,
 firmware/hash/signature checks and both on-boot/auto-restart registration flags.
 This task authorizes no deployment, broker contact or network changes.
 

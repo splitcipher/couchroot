@@ -3,6 +3,7 @@
 #include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/prctl.h>
+#include "job-policy.h"
 
 typedef struct {
   unsigned char *bytes;
@@ -27,10 +28,6 @@ static void jobs_notify(void) {
   uint64_t one = 1;
   ssize_t n = write(jobs_wake, &one, sizeof one);
   (void)n;
-}
-static int job_terminal(const char *state) {
-  return !strcmp(state, "completed") || !strcmp(state, "cancelled") ||
-         !strcmp(state, "timed_out") || !strcmp(state, "interrupted");
 }
 static void job_clear(Job *j) {
   for (int s = 0; s < 2; s++)
@@ -86,52 +83,6 @@ static int job_identity(pid_t pid, char result[32]) {
       return 1;
     }
   return 0;
-}
-/* Match managed IsNullOrWhiteSpace for a UTF-8 command. JSON has already
- * rejected embedded NUL. Any non-whitespace byte sequence is a command. */
-static int job_command_nonblank(const char *command) {
-  if (!command)
-    return 0;
-  const unsigned char *p = (const unsigned char *)command;
-  while (*p) {
-    if (*p == ' ' || (*p >= 9 && *p <= 13)) {
-      p++;
-      continue;
-    }
-    if (p[0] == 0xc2 && (p[1] == 0x85 || p[1] == 0xa0)) {
-      p += 2;
-      continue;
-    }
-    if (p[0] == 0xe1 && p[1] == 0x9a && p[2] == 0x80) {
-      p += 3;
-      continue;
-    }
-    if (p[0] == 0xe2 && p[1] == 0x80 &&
-        ((p[2] >= 0x80 && p[2] <= 0x8a) || p[2] == 0xa8 || p[2] == 0xa9 ||
-         p[2] == 0xaf)) {
-      p += 3;
-      continue;
-    }
-    if (p[0] == 0xe2 && p[1] == 0x81 && p[2] == 0x9f) {
-      p += 3;
-      continue;
-    }
-    if (p[0] == 0xe3 && p[1] == 0x80 && p[2] == 0x80) {
-      p += 3;
-      continue;
-    }
-    return 1;
-  }
-  return 0;
-}
-static int job_valid_id(const char *id) {
-  if (!id || strlen(id) < 16 || strlen(id) > 64)
-    return 0;
-  for (const unsigned char *p = (const unsigned char *)id; *p; p++)
-    if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-          (*p >= '0' && *p <= '9') || *p == '-'))
-      return 0;
-  return 1;
 }
 static int job_write(int fd, const void *buf, size_t n) {
   const unsigned char *p = buf;
@@ -259,6 +210,10 @@ static J *log_read(JobLog *log, int64_t cursor) {
   size_t offset = at % CHUNK, first = n < CHUNK - offset ? n : CHUNK - offset;
   memcpy(bytes, log->bytes + offset, first);
   memcpy(bytes + first, log->bytes, n - first);
+#ifdef NATIVE_WORKER_FAULT_TEST
+  if (getenv("COUCHROOT_NATIVE_JOB_OUTPUT_FATAL"))
+    fatal("injected job output allocation");
+#endif
   char *encoded = base64(bytes, n);
   J *r = obj();
   str(r, "data", encoded);
@@ -278,7 +233,7 @@ static void *job_monitor(void *unused) {
       progress_test_stall(&progress_jobs);
 #endif
     progress_touch(&progress_jobs);
-    pthread_mutex_lock(&jobs_mutex);
+    recovery_mutex_lock(&jobs_mutex);
     int stop = jobs_stop, active = 0, exiting = 0, output = 0, watched = 1;
     /* Periodic wake detects mutex/reacquisition stalls without treating an
      * idle job queue as a deadlock. Active jobs are rechecked at least every
@@ -387,7 +342,7 @@ static void *job_monitor(void *unused) {
         if (j->pipes[s] >= 0)
           ready[watched++] = (struct pollfd){j->pipes[s], POLLIN, 0};
     }
-    pthread_mutex_unlock(&jobs_mutex);
+    recovery_mutex_unlock(&jobs_mutex);
     if (stop && !active)
       break;
     /* Only this thread closes job pipes, so the watched descriptors remain
@@ -448,9 +403,9 @@ static void jobs_init(void) {
 }
 static void jobs_cleanup(void) {
   if (jobs_started) {
-    pthread_mutex_lock(&jobs_mutex);
+    recovery_mutex_lock(&jobs_mutex);
     jobs_stop = 1;
-    pthread_mutex_unlock(&jobs_mutex);
+    recovery_mutex_unlock(&jobs_mutex);
     jobs_notify();
     pthread_join(jobs_thread, NULL);
     jobs_started = 0;
@@ -777,8 +732,8 @@ static J *job_operation_locked(J *request, const char *op) {
   return failure("Unsupported job operation");
 }
 static J *job_operation(J *request, const char *op) {
-  pthread_mutex_lock(&jobs_mutex);
+  recovery_mutex_lock(&jobs_mutex);
   J *r = job_operation_locked(request, op);
-  pthread_mutex_unlock(&jobs_mutex);
+  recovery_mutex_unlock(&jobs_mutex);
   return r;
 }

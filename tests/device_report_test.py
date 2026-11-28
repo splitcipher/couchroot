@@ -37,15 +37,6 @@ def survey_result():
                 "status": "requires_sdb_check",
             },
         ],
-        "capabilities": {
-            "transport": "verified",
-            "signed_install": "verified",
-            "launcher": "verified",
-            "home": "verified",
-            "startup": "verified",
-            "cleanup": "untested",
-            "standby": "untested",
-        },
         "developer_mode": {"mode": "enabled", "host": "configured (redacted)"},
         # Fields that must never be propagated from caller-controlled input.
         "host": "192.0.2.55",
@@ -137,9 +128,9 @@ class DeviceReportTests(unittest.TestCase):
             self.assertEqual(skeleton["model"], "QN65S90CAFXZA")
             self.assertEqual(skeleton["platform"], "23_PTM_QD_T09")
             for key, value in skeleton.items():
-                if key not in {"_marker", "model", "platform", "diff", "capabilities"}:
+                if key not in {"_marker", "model", "platform", "diff"}:
                     self.assertIsNone(value, key)
-            self.assertEqual(set(skeleton["capabilities"].values()), {None})
+            self.assertNotIn("capabilities", skeleton)
             profile_dir = root / "profiles"
             profile_dir.mkdir()
             (profile_dir / "qn90a.json").write_bytes(
@@ -236,7 +227,7 @@ class DeviceReportTests(unittest.TestCase):
             "reasons",
         ):
             self.assertIsNone(skeleton[field], field)
-        self.assertEqual(set(skeleton["capabilities"].values()), {None})
+        self.assertNotIn("capabilities", skeleton)
         self.assertTrue(
             all(
                 "profile_value" in row and "observed_value" in row

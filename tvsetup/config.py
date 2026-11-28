@@ -19,6 +19,9 @@ COMPONENTS = (
     "dashboard",
     "cleanup",
 )
+# Opt-in components stay off by default unless explicitly requested.
+OPT_IN_COMPONENTS = ("ad-markers",)
+ALL_COMPONENTS = COMPONENTS + OPT_IN_COMPONENTS
 DEFAULTS = dict(
     components=list(COMPONENTS),
     exclude=[],
@@ -82,8 +85,10 @@ def resolve(device, saved=None, file=None, overrides=None, *, first_run=False):
             not isinstance(x, str) for x in result[key]
         ):
             raise Refused(key + " must be a list of strings")
-    if (set(result["components"]) | set(result["exclude"])) - set(COMPONENTS):
+    if (set(result["components"]) | set(result["exclude"])) - set(ALL_COMPONENTS):
         raise Refused("Unknown component")
+    if device != "qn90a" and "ad-markers" in result["components"]:
+        raise Refused("ad-markers is QN90A-only")
     allowed = set(profile(device)["cleanup"])
     if (set(result["keep"]) | set(result["remove"])) - allowed:
         raise Refused(
@@ -139,6 +144,6 @@ def validate_endpoint(device, value):
 def selected(choices):
     return [
         c
-        for c in COMPONENTS
+        for c in ALL_COMPONENTS
         if c in choices["components"] and c not in choices["exclude"]
     ]

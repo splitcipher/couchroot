@@ -81,7 +81,7 @@ class Session:
             raw = response.read(4 * 1024 * 1024 + 1)
             if len(raw) > 4 * 1024 * 1024:
                 raise RuntimeError('Oversized response')
-            if response.status != 200 and not (response.status == 202 and method == 'POST' and route in ('/v1/native/rehearse','/v1/native/resume-managed','/v1/native/cleanup-restart','/v1/native/migrate','/v1/native/resume-native','/v1/native/return-managed','/v1/native/upgrade','/v1/native/upgrade/recover')):
+            if response.status != 200 and not (response.status == 202 and method == 'POST' and route in ('/v1/native/rehearse','/v1/native/resume-managed','/v1/native/cleanup-restart','/v1/native/migrate','/v1/native/resume-native','/v1/native/return-managed','/v1/native/upgrade','/v1/native/upgrade/recover','/v1/native/sdk-host','/v1/native/hub')):
                 raise OperationError(json.loads(raw))
             if raw_response:
                 if len(raw) > 1024 * 1024 or hashlib.sha256(raw).hexdigest() != response.getheader('X-SHA256'):
@@ -206,6 +206,28 @@ def probe_observer(config, manifest_sha256, request_id, session=None):
     return request(config,'POST','/v1/observer/probe',dict(id=request_id,manifest_sha256=manifest_sha256),timeout=130,session=session)
 
 
+def audit_export(config, after=0, limit=100, session=None):
+    if not isinstance(after,int) or after < 0 or not isinstance(limit,int) or not 1 <= limit <= 500:
+        raise ValueError('Audit export requires after >= 0 and limit 1..500')
+    return request(config,'GET',f'/v1/audit?after={after}&limit={limit}',session=session)
+
+
+def request_status(config, request_id, session=None):
+    if not isinstance(request_id,str) or not re.fullmatch(r'[-a-zA-Z0-9]{16,64}',request_id):
+        raise ValueError('Persistent request ID required')
+    return request(config,'GET','/v1/requests/'+request_id,session=session)
+
+
+def audit_retire(config, expected_head_sha256, expected_sequence, through_sequence, request_id, session=None):
+    if not isinstance(expected_head_sha256,str) or not re.fullmatch(r'[a-f0-9]{64}',expected_head_sha256):
+        raise ValueError('Audit head digest required')
+    if not all(isinstance(value,int) and value >= 0 for value in (expected_sequence,through_sequence)) or through_sequence < 1 or expected_sequence < through_sequence:
+        raise ValueError('Exact non-negative audit sequences required')
+    if not isinstance(request_id,str) or not re.fullmatch(r'[-a-zA-Z0-9]{16,64}',request_id):
+        raise ValueError('Persistent request ID required')
+    return request(config,'POST','/v1/audit/retire',dict(id=request_id,expected_head_sha256=expected_head_sha256,expected_sequence=expected_sequence,through_sequence=through_sequence),session=session)
+
+
 
 def rehearse_native(config, manifest_sha256, runtime_sha256, request_id, session=None):
     if not all(isinstance(v,str) and re.fullmatch('[a-f0-9]{64}',v) for v in (manifest_sha256,runtime_sha256)):
@@ -257,7 +279,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',required=True,type=Path)
     parser.add_argument('--cleanup-id',help='Original unknown cleanup request to reconcile (same live coordinator)')
-    parser.add_argument('operation',choices=['status','requests','enable','disable','exec','archive-journal','upload','download','op','wait-ready','app-exec','job-start','job-status','job-tail','job-cancel','job-forget','helper-prepare','helper-release','observer-probe','native-rehearse','native-status','native-resume-managed','native-cleanup-restart','native-migrate','native-resume-native','native-return-managed'])
+    parser.add_argument('operation',choices=['status','requests','request-status','audit','audit-retire','enable','disable','exec','archive-journal','upload','download','op','wait-ready','app-exec','job-start','job-status','job-tail','job-cancel','job-forget','helper-prepare','helper-release','observer-probe','native-rehearse','native-status','native-resume-managed','native-cleanup-restart','native-migrate','native-resume-native','native-return-managed'])
     parser.add_argument('--manifest-sha256');parser.add_argument('--runtime-sha256');parser.add_argument('--rehearsal-id');parser.add_argument('--migration-id');parser.add_argument('--transaction-id')
     parser.add_argument('--command-file',type=Path)
     parser.add_argument('--timeout-ms',type=int,default=20000)
@@ -269,6 +291,8 @@ def main():
     parser.add_argument('--expected-sha256',default='absent')
     parser.add_argument('--operation-file',type=Path)
     parser.add_argument('--previous-boot-id');parser.add_argument('--wait-seconds',type=float,default=180)
+    parser.add_argument('--after',type=int,default=0);parser.add_argument('--limit',type=int,default=100)
+    parser.add_argument('--expected-head');parser.add_argument('--expected-sequence',type=int);parser.add_argument('--through-sequence',type=int)
     args=parser.parse_args();config=json.loads(args.config.read_text())
     if args.operation in ('upload','download'):
         if not args.source or not args.target:parser.error('--source and --target required')
@@ -296,6 +320,13 @@ def main():
     elif args.operation=='op':
         if not args.operation_file:parser.error('--operation-file required')
         result=operation(config,json.loads(args.operation_file.read_text()))
+    elif args.operation=='request-status':
+        if not args.request_id:parser.error('--request-id required')
+        result=request_status(config,args.request_id)
+    elif args.operation=='audit':result=audit_export(config,args.after,args.limit)
+    elif args.operation=='audit-retire':
+        if not args.expected_head or args.expected_sequence is None or args.through_sequence is None or not args.request_id:parser.error('--expected-head, --expected-sequence, --through-sequence and --request-id required')
+        result=audit_retire(config,args.expected_head,args.expected_sequence,args.through_sequence,args.request_id)
     elif args.operation=='native-status':result=request(config,'GET','/v1/native/status')
     elif args.operation=='native-rehearse':
         if not args.manifest_sha256 or not args.runtime_sha256 or not args.request_id:parser.error('--manifest-sha256, --runtime-sha256 and --request-id required')

@@ -25,9 +25,24 @@ milestones, not releases or blanket hardware acceptance. The former `dev0` and
   fallback and small entry bridge (2026-10-14 through 2026-10-19).
 - Model-aware package inventory shared by packaging, signing, setup and WebView,
   with unsigned reproducibility checks for both TVs (2026-10-19).
+- Authenticated audit export, checkpointed archive retirement, and per-request
+  journal/audit reconciliation for the root agent.
+- Structured, certificate-pinned MiniHub001 deployment through the native root
+  agent, allowing the normal signed/approved/readback-verified UI workflow while
+  Developer Mode remains on loopback and public shell execution stays disabled.
+- Owner-approved, resumable Developer Mode transitions between loopback and the
+  routed management host, with a pre-armed bounded rollback, live SDB/native
+  verification, and no public-shell requirement.
 
 ### Changed
 
+- Build one byte-identical Hub package source for S90D and QN90A, using exact
+  runtime model identification for QN90A idle behavior and per-TV telemetry
+  routing while retaining separate signing and recovery profiles (2026-10-25).
+- Simplify owner-approved agent updates: finalize Samsung-reset startup flags,
+  retain signed automatic recovery on apply/readback failure, allow journal
+  recovery from a newer checkout, and retire the QN90A firmware/setup trial and
+  capability-tier paths now that 2310.0 is the certified baseline (2026-10-25).
 - Make the Home Assistant MQTT bridge explicitly opt-in. Missing `enabled` and
   optional feature flags now default off, and unconfigured or disabled leases are
   not retried until the worker restarts (2026-10-25).
@@ -60,6 +75,12 @@ milestones, not releases or blanket hardware acceptance. The former `dev0` and
 
 ### Fixed
 
+- Install loopback Hub packages through Samsung's SDK staging directory
+  and debug installer contract, with a read-only root-owned WGT and explicit
+  SMACK label instead of an inaccessible root-only `/opt` staging file.
+- Stage loopback Hub uploads through the canonical
+  `/opt/usr/home/owner/share/tmp/sdk_tools` backing directory, recreating only
+  that fixed directory when needed and preserving no-symlink traversal.
 - Present saved WebView content only after rendering, preserve foreground apps,
   and restore the launcher after standby on Live TV (2026-10-12).
 - Load libpthread at WebView startup to avoid the QN90A Chromium initialization
@@ -79,6 +100,8 @@ milestones, not releases or blanket hardware acceptance. The former `dev0` and
   no-automatic-replay behavior for privileged transfers (2026-10-13).
 - Use architecture-correct no-follow flags for managed file access, private
   launcher logs, and bounded unauthenticated peers/lines (2026-10-19).
+- Add closed worker-operation schemas, opt-in public command execution and a
+  hash-chained, append-only administrative audit trail with fail-closed rotation.
 
 ## Validation and versioning
 
@@ -94,6 +117,6 @@ transfer fixes `ec13079`, `44b711f` and `54f2182` (2026-10-13), native parity
 (2026-10-19). This rewrite does not create tags or claim a release.
 
 CLI versions, TV package versions and journal schemas are separate. Package
-versions must increase for in-place installation; recover unfinished journals
-with their original checkout. Journal migration and new firmware support require
-explicit review.
+versions must increase for in-place installation. Journal source revisions are
+provenance; frozen content and current-state checks govern recovery. Journal
+migration and new firmware support require explicit review.

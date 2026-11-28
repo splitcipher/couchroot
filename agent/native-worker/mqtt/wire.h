@@ -7,9 +7,9 @@ static int mqtt_stopping, mqtt_thread_started, mqtt_active;
 static pthread_t mqtt_thread;
 static MqttConfig mqtt_settings;
 static int mqtt_cancelled(void) {
-  pthread_mutex_lock(&mqtt_mutex);
+  recovery_mutex_lock(&mqtt_mutex);
   int v = mqtt_stopping;
-  pthread_mutex_unlock(&mqtt_mutex);
+  recovery_mutex_unlock(&mqtt_mutex);
   return v;
 }
 static void mqtt_log(const char *level, const char *code) {

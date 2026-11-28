@@ -39,9 +39,9 @@ static int mqtt_state_due(MqttState *s, double now) {
   return s->dirty && now >= s->due;
 }
 static int mqtt_owned(void) {
-  pthread_mutex_lock(&mqtt_mutex);
+  recovery_mutex_lock(&mqtt_mutex);
   int good = !mqtt_stopping && stamp() < mqtt_lease;
-  pthread_mutex_unlock(&mqtt_mutex);
+  recovery_mutex_unlock(&mqtt_mutex);
   return good;
 }
 static int mqtt_snapshot(int fd, const MqttConfig *c, MqttState *s,
@@ -251,9 +251,9 @@ static void *mqtt_loop(void *unused) {
   return NULL;
 }
 static void mqtt_stop(void) {
-  pthread_mutex_lock(&mqtt_mutex);
+  recovery_mutex_lock(&mqtt_mutex);
   mqtt_stopping = 1;
-  pthread_mutex_unlock(&mqtt_mutex);
+  recovery_mutex_unlock(&mqtt_mutex);
   if (mqtt_thread_started && !pthread_equal(pthread_self(), mqtt_thread))
     pthread_join(mqtt_thread, NULL);
   mqtt_thread_started = 0;
@@ -280,9 +280,9 @@ static J *mqtt_start(J *request) {
       str(result, "state", "metadata_drift");
       return result;
     }
-    pthread_mutex_lock(&mqtt_mutex);
+    recovery_mutex_lock(&mqtt_mutex);
     mqtt_lease = stamp() + 10000;
-    pthread_mutex_unlock(&mqtt_mutex);
+    recovery_mutex_unlock(&mqtt_mutex);
     mqtt_observe(request);
     mqtt_observation_reply(result);
     str(result, "state", "started");
@@ -303,10 +303,10 @@ static J *mqtt_start(J *request) {
     str(result, "state", "disabled");
     return result;
   }
-  pthread_mutex_lock(&mqtt_mutex);
+  recovery_mutex_lock(&mqtt_mutex);
   mqtt_stopping = 0;
   mqtt_lease = stamp() + 10000;
-  pthread_mutex_unlock(&mqtt_mutex);
+  recovery_mutex_unlock(&mqtt_mutex);
   mqtt_observe(request);
   /* Do not let an optional broker failure stop the administration worker. */
   sigset_t blocked, previous;

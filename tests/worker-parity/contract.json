@@ -139,10 +139,9 @@
   "remaining_integration_gates": [
     "full signal-handler compatibility policy",
     "production-binary performance and endurance",
-    "native-only acquisition and independent recovery",
-    "wider interruption boundaries",
-    "authorized cross-boot and standby/resume qualification",
-    "native-default rollout and managed fallback retirement"
+    "interrupted native upgrade hardware acceptance",
+    "standby and power-loss hardware acceptance",
+    "physical Home and fallback hardware acceptance"
   ],
   "legacy_frames": {
     "READFILE": "not in public replacement contract",

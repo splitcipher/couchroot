@@ -22,10 +22,6 @@ parser.add_argument(
     help="Private site config containing independently reviewed signing trust",
 )
 parser.add_argument(
-    "--device-id",
-    help="Configured telemetry device ID; defaults to the signing profile",
-)
-parser.add_argument(
     "--boot-trace",
     action="store_true",
     help="Include bounded boot timing instrumentation",
@@ -34,8 +30,6 @@ parser.add_argument("--boot-trace-ms", type=int, default=120000, choices=[5000, 
 args = parser.parse_args()
 import re
 
-if args.device_id and not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", args.device_id):
-    parser.error("Invalid device ID")
 os.umask(0o077)
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
@@ -64,7 +58,7 @@ output.mkdir(parents=True, exist_ok=True, mode=0o700)
 build = Path(tempfile.mkdtemp(prefix="hub-", dir=output))
 source = build / "web"
 source.mkdir()
-for name, data in hub_sources(device, device_id=args.device_id).items():
+for name, data in hub_sources(device).items():
     (source / name).write_bytes(data)
 if args.boot_trace:
     trace = (root / "web/boot-trace.js").read_text()

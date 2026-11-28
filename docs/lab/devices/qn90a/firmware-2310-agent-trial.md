@@ -1,10 +1,15 @@
 # QN90A 2310.0 agent recovery qualification
 
-This is an explicit owner-authorized agent/recovery trial for QN85QN90AAFXZA,
+This historical qualification record describes an explicit owner-authorized
+agent/recovery trial for QN85QN90AAFXZA,
 21_NIKEM2_QTV, ARMv7, exact firmware `T-NKM2AKUC-2310.0`. It is outside the
 ordinary setup registry; its 2301.1 profile, cleanup allowlist and capability
 claims remain unchanged. No other model, firmware or full-setup capability is
 admitted by this trial.
+
+2310.0 is now the ordinary certified profile. The separate firmware/setup trial
+modules described below have been retired; use the shared deployment and recovery
+workflow with the same signed packages and journals.
 
 Read-only inspection on 2026-10-24 found build
 `TIZEN-TRUNK2021-NikeM2-HOTFIX-RELEASE_20260721.1`, .NET Core 3.1.3, the same

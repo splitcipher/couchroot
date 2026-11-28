@@ -2,6 +2,7 @@
 
 import json
 import os
+import uuid
 from pathlib import Path
 import re
 import shlex
@@ -36,6 +37,7 @@ from .telemetry import (
     legacy_action,
     service_ready,
 )
+from .hub_agent import HubAgentTransport
 
 
 def sql_value(value):
@@ -107,7 +109,7 @@ def observed(action, state):
                 else None
             )
         return {p: state["files"].get(p) for p in action.after}
-    if kind in ("file", "cache", "pairing"):
+    if kind in ("file", "cache", "pairing", "marker"):
         return state["files"].get(opts["path"])
     if kind == "preferences":
         return state["preferences"]
@@ -145,11 +147,39 @@ class Driver:
     def package_identity_ok(self, row):
         return managed_package_ok(row)
 
+    def ensure_installer_idle(self):
+        if isinstance(self.tv, HubAgentTransport):
+            self.tv.ensure_installer_idle()
+            return
+        self.tv.sdk(
+            'set -eu\n! ps -eo comm | grep -E "^(pkgcmd|pkgmgr|wrt-installer|wgt-installer)$"\n'
+        )
+
+    def _validate_marker_action(self, action):
+        from . import qn90a_markers
+
+        if self.profile["id"] != "qn90a":
+            raise Refused("ad-markers is QN90A-only")
+        fam = action.options.get("family")
+        if fam not in qn90a_markers.FAMILIES:
+            raise Refused("Unreviewed QN90A marker family: " + str(fam))
+        expected_path = qn90a_markers.FAMILIES[fam]["marker"]
+        expected_sha = qn90a_markers.marker_sha256(fam)
+        if action.options.get("path") != expected_path or action.after != expected_sha:
+            raise Refused("Marker action parameters do not match reviewed family")
+        if action.before is not None:
+            raise Refused("Marker action requires absent initial marker")
+        return qn90a_markers, fam, expected_path, expected_sha
+
     def prepare(self, action):
         """Local builds and signature verification happen before any target mutation."""
         info = {}
         if action.options.get("artifact") == "legacy-disable":
             legacy_action(self.profile, action)
+            return info
+        if action.kind == "marker":
+            _, fam, _, expected_sha = self._validate_marker_action(action)
+            info.update(family=fam, marker_sha256=expected_sha)
             return info
         if action.kind == "package":
             path, members = self.builder.package(action)
@@ -163,7 +193,7 @@ class Driver:
                 )
                 action.after[remote] = sha(members[member])
             info.update(artifact=str(path), sha256=sha(path.read_bytes()))
-            if action.before:
+            if action.before is not None:
                 old = self.find_recovery_package(action)
                 if old:
                     saved = self.folder / (action.id + "-recovery" + old.suffix)
@@ -173,8 +203,8 @@ class Driver:
                         recovery_sha256=sha(saved.read_bytes()),
                     )
                 else:
-                    info["recovery"] = (
-                        "No matching signed package; installed-file archive is forensic only. Use Samsung Store or a separately verified signed package."
+                    raise Refused(
+                        "Package update requires a matching verified signed recovery package in TV_SETUP_RECOVERY_DIR"
                     )
         elif action.kind in ("file", "preferences", "pairing"):
             if action.kind == "file":
@@ -220,6 +250,26 @@ class Driver:
             self.prepare_control()
         return info
 
+    def install(self, path):
+        """One package submission: on the TV when the transport can, else the SDK."""
+        from .ssh_transport import SshTransport
+
+        if isinstance(self.tv, SshTransport):
+            return self.tv.install_local(path)
+        return run(
+            [
+                self.builder.cli,
+                "install",
+                "-s",
+                self.profile["host"] + ":26101",
+                "-n",
+                path.name,
+                "--",
+                path.parent,
+            ],
+            timeout=120,
+        )
+
     def prepare_control(self):
         if self.control:
             return
@@ -246,7 +296,7 @@ class Driver:
         location = os.environ.get("TV_SETUP_RECOVERY_DIR")
         if not location:
             return None
-        for path in Path(location).expanduser().glob("**/*"):
+        for path in sorted(Path(location).expanduser().glob("**/*")):
             if path.suffix not in (".wgt", ".tpk") or not path.is_file():
                 continue
             try:
@@ -262,13 +312,38 @@ class Driver:
                         ) != digest:
                             break
                     else:
-                        verify_package(path, self.profile, action.options["package"])
+                        members, version = verify_package(
+                            path, self.profile, action.options["package"]
+                        )
+                        prev_ver = action.options.get("previous_version")
+                        if prev_ver and version != prev_ver:
+                            continue
+                        prev_cfg = action.options.get("previous_config_sha256")
+                        if prev_cfg and (
+                            "config.xml" not in members
+                            or sha(members["config.xml"]) != prev_cfg
+                        ):
+                            continue
                         return path
             except (KeyError, ValueError, zipfile.BadZipFile, Refused, OSError):
                 continue
         return None
 
     def backup(self, action, info, state):
+        if isinstance(self.tv, HubAgentTransport):
+            if action.kind != "package" or action.options["package"] != "MiniHub001":
+                raise Refused("Agent transport is limited to MiniHub001 deployment")
+            backup = self.tv.backup_package(action, info, self.folder.name)
+            output = backup["output"]
+            info["backup_evidence_sha256"] = sha(output.encode())
+            (self.folder / (action.id + "-backup.log")).write_text(output)
+            for key in (
+                "database_backup",
+                "installed_file_archive",
+                "backup_files",
+            ):
+                info[key] = backup[key]
+            return info
         where = self.remote + "/" + action.id + "-" + info.get("attempt", "first")
         script = f"test ! -L /opt/minimal-tv-setup\ntest ! -L {Q(self.remote)}\nmkdir -p {Q(self.remote)}\nchmod 700 /opt/minimal-tv-setup {Q(self.remote)}\ntest ! -e {Q(where)}\nmkdir -m 700 {Q(where)}\n"
         if action.kind in ("file", "cache", "pairing", "preferences"):
@@ -302,6 +377,10 @@ class Driver:
                 script += f'test ! -L {Q(data)}\npaths={Q(" ".join(paths))}\nif test -d {Q(data)}; then paths="$paths {data.lstrip("/")}"; fi\ntar -cf {Q(where + "/installed-files.tar")} -C / $paths\ntar -tf {Q(where + "/installed-files.tar")} >/dev/null\n'
                 info["installed_file_archive"] = where + "/installed-files.tar"
             info["database_backup"] = backup
+        elif action.kind == "marker":
+            qn90a_markers, fam, path, _ = self._validate_marker_action(action)
+            script += qn90a_markers.guard_script(fam) + hash_guard(path, action.before)
+            info["original_marker"] = action.before
         else:
             # Settings are captured as typed values, including the native owner assignment.
             info["original_value"] = action.before
@@ -326,16 +405,20 @@ class Driver:
 
     def control_call(self, mode, key="", before="", after="", root=False):
         self.prepare_control()
+        # Unique per call: a helper left behind by an interrupted call must not
+        # block the reconcile or rollback that follows it.
         stage = (
             "/home/owner/share/tmp/sdk_tools/tv-setup-"
             + self.folder.name
+            + "-"
+            + uuid.uuid4().hex
             + "-control.dll"
         )
         self.tv.push(self.control, stage)
         args = [mode, self.profile["id"]] + (
             [key, str(before), str(after)] if mode != "reload" else []
         )
-        script = f"trap 'rm -f {stage}' EXIT\n" + hash_guard(
+        script = f"trap 'rm -f {stage}' EXIT HUP INT TERM\n" + hash_guard(
             stage, sha(self.control.read_bytes())
         )
         script += "/usr/bin/dotnet " + Q(stage) + " " + " ".join(map(Q, args)) + "\n"
@@ -398,30 +481,45 @@ class Driver:
         self.tv.root(script)
 
     def execute(self, action, info, state):
+        self.install_attempt = None
         if observed(action, state) != action.before:
             raise Refused("State changed since planning: " + action.id)
         kind = action.kind
         if kind == "package":
+            if action.before is not None:
+                if not info.get("recovery_package"):
+                    raise Refused(
+                        "Package update requires enrolled signed recovery before installation"
+                    )
+                recovery = Path(info["recovery_package"])
+                if sha(recovery.read_bytes()) != info.get("recovery_sha256"):
+                    raise Refused("Recovery archive changed")
+                verify_package(recovery, self.profile, action.options["package"])
             path = Path(info["artifact"])
             if sha(path.read_bytes()) != info["sha256"]:
                 raise Refused("Prepared package changed")
-            verify_package(path, self.profile, action.options["package"])
+            verified_package = verify_package(
+                path, self.profile, action.options["package"]
+            )
             if action.options["package"] in ("MiniHubBoot", "MiniTelemetry"):
                 self.tv.sdk(managed_guard(self.profile))
+            self.install_attempt = action.id
             try:
-                output = run(
-                    [
-                        self.builder.cli,
-                        "install",
-                        "-s",
-                        self.profile["host"] + ":26101",
-                        "-n",
-                        path.name,
-                        "--",
-                        path.parent,
-                    ],
-                    timeout=120,
-                )
+                if isinstance(self.tv, HubAgentTransport):
+                    if action.options["package"] != "MiniHub001":
+                        raise Refused(
+                            "Agent transport is limited to MiniHub001 deployment"
+                        )
+                    _, target_version = verified_package
+                    output = self.tv.install_package(
+                        path,
+                        expected_version=action.options["previous_version"],
+                        target_version=target_version,
+                        before_files=action.before,
+                        after_files=action.after,
+                    )
+                else:
+                    output = self.install(path)
             except Refused as error:
                 (self.folder / (action.id + "-install.log")).write_text(
                     getattr(error, "output", str(error))
@@ -469,6 +567,9 @@ class Driver:
                 + f"mv {Q(temporary)} {Q(path)}\nsystemctl daemon-reload\n"
             )
             self.tv.root(script, namespace=True)
+        elif kind == "marker":
+            qn90a_markers, fam, _, _ = self._validate_marker_action(action)
+            self.tv.root(qn90a_markers.apply_script(fam))
         elif kind == "uninstall":
             pkg = action.options["package"]
             status, error = cleanup_eligibility(self.profile, state, pkg)
@@ -529,7 +630,9 @@ class Driver:
 
     def rollback(self, action, info, state):
         current = observed(action, state)
-        if current == action.before:
+        if current == action.before and not (
+            action.kind == "package" and info.get("failed_install")
+        ):
             # An inverse may have restored bytes/rows before losing the reload reply.
             if action.kind == "routes":
                 self.control_call("reload", root=True)
@@ -543,14 +646,18 @@ class Driver:
             if action.kind == "cache":
                 self.tv.root("systemctl daemon-reload\n", namespace=True)
             return
-        if current != action.after:
+        partial = info.get("failed_install") if action.kind == "package" else None
+        if current != action.after and (partial is None or current != partial["files"]):
             raise Refused("Rollback would overwrite subsequent drift: " + action.id)
         if action.kind == "uninstall":
             raise Refused(
                 "App uninstall needs Store/verified signed-package recovery; installed-file archives cannot undo it"
             )
-        for path, digest in info.get("backup_files", {}).items():
-            self.tv.root(hash_guard(path, digest))
+        if isinstance(self.tv, HubAgentTransport):
+            self.tv.verify_backup(action, info, self.folder.name)
+        else:
+            for path, digest in info.get("backup_files", {}).items():
+                self.tv.root(hash_guard(path, digest))
         if action.kind == "routes":
             self.tv.root(
                 f"printf %s {Q(route_sql(action, True))} | sqlite3 -bail -cmd '.timeout 2000' {CONTEXT_DB}\n"
@@ -601,6 +708,9 @@ class Driver:
             )
         elif action.kind == "home_operation":
             self.control_call("home", "", action.after, action.before)
+        elif action.kind == "marker":
+            qn90a_markers, fam, _, _ = self._validate_marker_action(action)
+            self.tv.root(qn90a_markers.remove_script(fam))
         elif action.kind == "package":
             pkg = action.options["package"]
             rows = [r for r in state["packages"] if r[0] == pkg]
@@ -618,6 +728,66 @@ class Driver:
                 self.reinstall_recovery(action, info)
         else:
             raise Refused("Unsupported rollback")
+
+    def failed_install_state(self, action, info, before, state):
+        """Bound immediate failed-apply recovery; never called for resumed drift."""
+        package = action.options["package"]
+        rows = [r for r in state["packages"] if r[0] == package]
+        prior = [r for r in before["packages"] if r[0] == package]
+        _, version = verify_package(Path(info["artifact"]), self.profile, package)
+        if (
+            len(rows) != 1
+            or len(prior) != 1
+            or not self.package_identity_ok(rows[0])
+            or rows[0][:3] != prior[0][:3]
+            or rows[0][4:] != prior[0][4:]
+            or rows[0][3] not in (prior[0][3], version)
+        ):
+            raise Refused("Failed install package identity/version changed")
+        files = observed(action, state)
+        if (
+            not isinstance(files, dict)
+            or not set(action.after).issubset(state["files"])
+            or set(files) != set(action.after)
+            or any(
+                digest is not None and not re.fullmatch(r"[a-f0-9]{64}", str(digest))
+                for digest in files.values()
+            )
+        ):
+            raise Refused("Failed install readback is unsafe or incomplete")
+        own_manifest = f"/opt/usr/apps/{package}/res/wgt/config.xml"
+        for path, digest in before["files"].items():
+            if path in action.after:
+                continue
+            current_digest = state["files"].get(path)
+            if path == own_manifest:
+                if path not in state["files"] or (
+                    current_digest is not None
+                    and not re.fullmatch(r"[a-f0-9]{64}", str(current_digest))
+                ):
+                    raise Refused("Failed install readback is unsafe or incomplete")
+                continue
+            if current_digest != digest:
+                raise Refused("Unrelated files changed during failed install")
+        for key in (
+            "key_filter",
+            "task_filter",
+            "managed_app",
+            "developer_host",
+            "boot",
+        ):
+            if state.get(key) != before.get(key):
+                raise Refused("Unrelated state changed during failed install")
+        if [r for r in state["packages"] if r[0] != package] != [
+            r for r in before["packages"] if r[0] != package
+        ]:
+            raise Refused(
+                "Unrelated package registration changed during failed install"
+            )
+        observed_state = dict(files=files, version=rows[0][3])
+        if own_manifest in before["files"] and own_manifest not in action.after:
+            observed_state["config"] = state["files"].get(own_manifest)
+        return observed_state
 
     def recovery_members(self, action, info):
         """Derive the only permitted recovery content from retained signed inputs."""
@@ -770,22 +940,36 @@ class Driver:
         self.recovery_target(action, info)
         path = Path(info["forward_recovery"]["artifact"])
         try:
-            output = run(
-                [
-                    self.builder.cli,
-                    "install",
-                    "-s",
-                    self.profile["host"] + ":26101",
-                    "-n",
-                    path.name,
-                    "--",
-                    path.parent,
-                ],
-                timeout=120,
-            )
+            if isinstance(self.tv, HubAgentTransport):
+                if action.options["package"] != "MiniHub001":
+                    raise Refused("Agent transport is limited to MiniHub001 deployment")
+                _, expected_version = verify_package(
+                    Path(info["artifact"]), self.profile, action.options["package"]
+                )
+                _, target_version = verify_package(
+                    path, self.profile, action.options["package"]
+                )
+                output = self.tv.install_package(
+                    path,
+                    expected_version=info.get("failed_install", {}).get(
+                        "version", expected_version
+                    ),
+                    target_version=target_version,
+                    before_files=info.get("failed_install", {}).get(
+                        "files", action.after
+                    ),
+                    after_files=info["forward_recovery"]["files"],
+                )
+            else:
+                output = self.install(path)
         except Refused as error:
             (self.folder / (action.id + "-recovery-install.log")).write_text(
                 getattr(error, "output", str(error))
             )
             raise
         (self.folder / (action.id + "-recovery-install.log")).write_text(output)
+        if action.options["package"] == "MiniRoot01":
+            from .service_registration import finalize_startup
+
+            # Recovery is an install too, so Samsung resets the same two flags.
+            finalize_startup(self.tv)

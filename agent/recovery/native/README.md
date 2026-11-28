@@ -149,7 +149,7 @@ fresh private directory. Call `submit(plan, 'arm', journal, execute)` where
 root executor and returns `exit_code`, `timed_out` and `stdout`. The journal
 records the complete intent and submission clocks before dispatch. Bound the
 executor to 25 seconds and account for that time in the renewal margin; do not
-reuse host monotonic timestamps across host restarts. The arm uses a unique 300-second
+reuse host monotonic timestamps across host restarts. The arm defaults to a unique 300-second
 systemd timer, root/System identity and a private read-only code bind. The
 delayed command rechecks boot, firmware and code before running the utility with
 a clean environment, then restarts SDB only after successful readback.
@@ -177,3 +177,19 @@ Hardware qualification is paused. This new caller has only local fake-systemd
 and real-shell acceptance; historical independent-rescue results above cover
 the utility and previous private orchestration. Existing immutable deployment
 kits are not rewritten. This timer is boot-bound and does not survive reboot.
+
+The owner-facing `bin/tv-setup repair-sdk-host` transaction builds on this
+caller with explicit 10-second loopback switching and 120-second rollback
+plans. Other callers retain the 300-second default; accepted plans allow an
+explicit 5–300 second delay. On successful reacquisition, the enrolled native
+worker performs structured inspection and retirement through
+`/v1/native/sdk-host`, without enabling the public shell. Lost replies are
+reconciled from agent and exact unit state rather than replayed. Failed
+acquisition waits for and verifies external SDK restoration. This transaction
+has fake-transport and local API coverage. On 2026-10-26, S90D agent 0.7.72
+also completed the owner-approved external-transition rollback rehearsal: after
+external SDB and the original worker were verified, finalization deliberately
+left rollback armed. The real switch and rollback services both fired with
+`Result=success` and `ExecMainStatus=0`; their timers elapsed, loopback readback
+matched, and the native worker returned with the agent enabled. QN90A rollback
+rehearsal, reboot, standby and power-loss recovery remain unverified.

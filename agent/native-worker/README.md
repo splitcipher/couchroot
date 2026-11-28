@@ -1,46 +1,19 @@
-# Native worker experiment
+# Native worker
 
-This directory began as a C measurement sidecar and now supplies the signed native
-agent candidate. The service can explicitly select it and recover it on the same
-boot; managed remains the deployed fallback. See [MIGRATION.md](../../docs/lab/autonomous-root/native-worker/MIGRATION.md) for
-current integration and device qualification. Historical experiments below retain
-their original limits. Standalone comparisons keep the installed managed worker
-active and use separate owned scopes.
+This is the privileged native C worker. The JavaScript service coordinates its
+authenticated local protocol and HTTPS API; it is not the root execution engine.
+Native is the only packaged root worker. The small `NativeEntry.dll` capability
+bridge starts acquisition but contains no EXEC, file-transfer or managed-worker
+fallback engine. See [agent support](../README.md#support) and the
+[current acceptance record](../../docs/project/release-readiness.md).
 
-Local source also supports a previous-boot schema-4 guardian journal with its
-launch-token binding. Recovery keeps persistent scope/runtime inode checks but
-does not compare old PIDs to current processes. A current freezer with the old
-name is refused without thawing. All visible current mount namespaces must lack
-owned runtime views; namespace descriptor and bind pins remain conservative
-blockers. Legacy journals remain limited to same-boot recovery. Seven focused
-Linux fixtures cover these rules, including production kernel-resource checks
-with redirected filesystem inputs. The service integrates boot-aware startup,
-retained-state verification and managed return while keeping the original
-activation immutable. A schema-2 runtime receipt binds replacement processes to
-the new boot. Both TVs now have 0.7.52, but clean-boot qualification of that
-version remains open; see the current migration snapshot.
+The implementation below retains detailed recovery contracts and a historical
+experiment log. Historical candidate/managed-fallback statements describe their
+original revisions, not the current package or an active work queue. Hardware
+qualification remains version-specific: use the acceptance record rather than
+inferring current coverage from an older experiment.
 
-Local source also reconciles pending native-to-managed returns across boots.
-The original request, transaction and restore inputs remain authoritative; fresh
-executor/boot checks replace observations of historical PIDs. A unit with an old
-name must be absent on the new boot. Completed records remain byte-identical.
-Unclean native state is reconciled before restoration through the root-only mode:
-
-```text
-worker --reconcile-state PRIVATE_SCOPE CURRENT_BOOT_ID OLD_WORKER_ID JOURNAL_SHA256
-```
-
-It opens an existing private scope and job lock, pins the journal digest/owner,
-and reuses guardian reconciliation without a new worker, launcher, token or
-network channel. It has a 20-second outer deadline and retains the recovery
-child's 15-second limit. Inspection failures have no generic exit cleanup.
-`absent` may replace the digest only after independently observing no journal;
-it verifies absence without repairing records. The coordinator still verifies
-the exact resulting record inventory, permitted interrupted outcomes and owned
-cleanup before admission. It executes the pinned binary in a private read-only
-code view. This maintenance mode is not a public protocol operation. These changes
-are included in 0.7.52 and locally tested; installation alone does not qualify
-interrupted-return recovery across boots.
+## Implementation contract
 
 The prototype uses the existing HMAC protocol with strict sequence ordering,
 bounded binary chunks and structured failure responses. It implements status,
@@ -50,8 +23,7 @@ per-chunk/full-file hashes and conditional replacement. Default experiment file
 access is restricted to direct children of a private, root-owned directory;
 production mode uses the broader policy described in [PARITY.md](../../docs/lab/autonomous-root/native-worker/PARITY.md).
 It loads the TV's libcrypto and json-c APIs, rather than implementing cryptography
-or a complete JSON parser itself. This is still experimental C with a substantially
-smaller test history than the managed worker.
+or a complete JSON parser itself.
 
 The lifecycle extension adds `job.start/status/output/cancel/forget` with a
 supervisor thread, root/app profiles, exclusive durable launch intents, bounded
@@ -95,9 +67,9 @@ its traced descendants; the next launch can reconcile a same-boot ownership jour
 with durable resource bindings before starting a new worker. Ambiguous state remains blocked. There is no durable log recovery. The
 controller and deployed .NET worker retain their original namespace.
 
-Native-only capability entry remains unqualified: acquisition and recovery still
-retain a small .NET entry bridge. The broader production file policy and offline
-managed-record migration are opt-in, as described in [PARITY.md](../../docs/lab/autonomous-root/native-worker/PARITY.md). Legacy READFILE/WRITEFILE frames remain omitted: neither the
+The broader production file policy and offline managed-record migration are
+described in [PARITY.md](../../docs/lab/autonomous-root/native-worker/PARITY.md).
+Legacy READFILE/WRITEFILE frames remain omitted: neither the
 current HTTPS API, enrolled client nor loopback service exposes them. JSON
 `file.write` is supported on the worker protocol for older service compatibility,
 using canonical base64 and the same 1 MiB chunk, digest, offset and commit checks
@@ -108,8 +80,8 @@ binary. The worker accepts its source path inside the canonical file scope and a
 expected SHA-256; it validates ARM ELF32, stages a private root-only copy, applies
 Smack and a read-only bind mount, and verifies the staged digest before use. It no
 longer accepts a borrowed .NET execution view. Standalone comparisons borrow their
-initial root context and transport from the deployed agent; they do not establish
-native-only service startup. The worker defaults to a five-minute experiment lifetime. An explicit
+initial root context and transport from the deployed agent in historical isolated
+measurements. The worker defaults to a five-minute experiment lifetime. An explicit
 `COUCHROOT_NATIVE_LIFETIME_SECONDS` value from 300 to 86400 permits longer bounded
 experiments; jobs cannot outlive that worker. The explicit `--production` option
 enables production file policy and removes both worker and guardian lifetime
@@ -140,6 +112,11 @@ Once tracing is active, fatal guardian errors bypass generic runtime exit cleanu
 the normal guardian path drains descendants and explicitly retires resources.
 This also preserves the ownership proof when task-identity inspection fails with
 descriptors still available, such as an allocation failure.
+Once the supervised child forks, a fatal error on a thread holding a job or MQTT
+mutex uses `_exit`, not `exit`: normal `atexit` cleanup could reacquire that same
+mutex. The guardian therefore performs prompt owned recovery without a cleanup
+deadlock. Other fatal errors retain ordinary cleanup, including interrupted-upload
+temporary-file removal.
 Before allowing that child to create threads, the guardian attaches with
 `PTRACE_SEIZE` and follows clone, fork, vfork and exec events with
 `PTRACE_O_EXITKILL`. This covers the owned worker, command descendants and their
@@ -723,7 +700,7 @@ suspend, so the window start was corrected for the earlier suspend. Final checks
 preserved S90D's current .NET worker, PID, boot, launcher, mounts, cgroups and
 protected files. Neither TV was rebooted. See [admission-results.json](../../docs/lab/autonomous-root/native-worker/admission-results.json).
 
-## Remaining production work
+## Historical production-rollout notes
 
 The first migration implementation adds an opt-in production file policy,
 offline managed-job import/rollback snapshots, and differential tests. See

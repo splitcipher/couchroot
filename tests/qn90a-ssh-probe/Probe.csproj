@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netcoreapp3.1</TargetFramework><OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost><CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <Nullable>enable</Nullable><LangVersion>10</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../research/qn90a-ssh-service/SshService.csproj" />
+    <Compile Include="../../research/qn90a-ssh-service/ChannelExtendedDataMessage.cs" Link="ChannelExtendedDataMessage.cs" />
+  </ItemGroup>
+</Project>

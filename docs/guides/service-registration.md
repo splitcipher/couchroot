@@ -27,28 +27,29 @@ agent. Physical Home, standby, app return and playback are separate observations
 Power-loss/interrupted-update acceptance is also separate.
 
 Removing this observation field needs no TV rollback. Preserve private snapshots
-outside Git. No registration repair is authorized by an `unknown` or `disabled`
-result; in particular an intentionally disabled service must not be re-enabled.
+outside Git. Automatic finalization is authorized only for the known installer
+reset: an enabled, uniquely identified service with familiar text `true`/`false`
+flags. An `unknown` result or an intentionally disabled app/package is never
+repaired.
 
 ## Verification and recovery
 
-Agent package installation/update and signed forward recovery now require schema-1
+Agent package installation/update and signed forward recovery require schema-1
 `expected` registration evidence in addition to existing file, identity, protection
 and preservation checks. Shared signature verification also requires the exact
 single service manifest with both startup flags true. A changed manifest policy
 requires review; it cannot silently redefine a repair target.
 
-Correct package bytes with reset or unknown flags leave the Engine run partial
-(or rollback-partial). Resume observes again and never reinstalls just to fix
-registration. Keep the prior signed recovery package and original journal and
-checkout. Engine journal schema 2 and its source-revision pin remain unchanged:
-older runs must use their original checkout; they are not silently migrated to a
-new verifier. Missing registration evidence is unknown, never grandfathered as
-successful. Rollback that actually reinstalls an agent must pass the same fresh
-check before completing. A no-op return to an already-original package is not a
-new installation or a boot-readiness claim.
+After each agent install, including forward recovery, a transactional finalize step
+sets only `app_onboot` and `app_autorestart` on the exact owned row. A guard requires
+the enabled package/app identity and known flag representation, and a fresh capture
+must then be `expected`. Installed package bytes are independently read back by the
+Engine. Failure leaves the run pending or triggers the agent update's enrolled
+package recovery; it never restores a whole package database or replays an
+uncertain install merely to fix registration.
 
-There is deliberately no repair command. Stop on blocked verification, inspect the
-private journal and obtain exact schema/privilege/disable-policy evidence before
-proposing a targeted repair. Do not clear pending markers, blindly replay an
-installer, restore a whole package DB, or manually open an app to claim boot success.
+Keep the prior signed recovery package and journal. The recorded source revision is
+provenance; resume and rollback instead rely on the journal's frozen actions,
+artifact digests, target binding and current-state checks. Missing registration
+evidence remains unknown, never grandfathered as successful. A no-op return to an
+already-original package is not a new installation or a boot-readiness claim.

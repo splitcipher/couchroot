@@ -61,6 +61,15 @@
     }
     return {
       preview: !platform,
+      installedVersion: function () {
+        try {
+          if (!platform || !platform.application || typeof platform.application.getAppInfo !== 'function') { return null; }
+          var info = platform.application.getAppInfo(null);
+          if (!info || info.id !== 'MiniHub001.Hub' || typeof info.version !== 'string') { return null; }
+          var version = info.version.trim();
+          return version && version.length <= 64 && !/[\x00-\x1f\x7f]/.test(version) ? version : null;
+        } catch (_) { return null; }
+      },
       launch: function (key, success, failure) { launch(apps[key], success, failure); },
       launchApp: launch,
       discover: function (success, failure) {

@@ -31,7 +31,15 @@ APP_NS = "http://tizen.org/ns/widgets"
 WIDGET_NS = "http://www.w3.org/ns/widgets"
 
 
-def snapshot_payload(snapshot):
+def bump(version, steps):
+    """Forward patch version used for the trial and its signed inverse."""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version or ""):
+        raise Refused("Baseline Hub version is not a three-part version")
+    major, minor, patch = map(int, version.split("."))
+    return f"{major}.{minor}.{patch + steps}"
+
+
+def snapshot_payload(snapshot, base_version=BASE_VERSION):
     if not isinstance(snapshot, dict) or snapshot.get("device") != "qn90a":
         raise Refused("Baseline snapshot is not the pinned QN90A snapshot")
     rows = [
@@ -42,10 +50,12 @@ def snapshot_payload(snapshot):
     if (
         len(rows) != 1
         or len(rows[0]) < 4
-        or rows[0][1:4] != [APP_ID, "wgt", BASE_VERSION]
+        or rows[0][1:4] != [APP_ID, "wgt", base_version]
     ):
         raise Refused(
-            "Baseline package identity/type/version differs from the pinned Hub 0.4.11 target"
+            "Baseline package identity/type/version differs from the pinned Hub "
+            + base_version
+            + " target"
         )
     files = snapshot.get("files")
     if not isinstance(files, dict):
@@ -133,11 +143,11 @@ def transform_config(data, version, bind):
     return changed
 
 
-def verify_base(path, profile, snapshot):
-    expected = snapshot_payload(snapshot)
+def verify_base(path, profile, snapshot, base_version=BASE_VERSION):
+    expected = snapshot_payload(snapshot, base_version)
     members, version = verify_package(path, profile, PACKAGE)
-    if version != BASE_VERSION:
-        raise Refused("Signed source artifact is not version " + BASE_VERSION)
+    if version != base_version:
+        raise Refused("Signed source artifact is not version " + base_version)
     payload = {
         name: data
         for name, data in members.items()
@@ -213,7 +223,7 @@ def verify_variant(path, profile, base_payload, expected_version, should_bind):
     return members
 
 
-def build(base_path, snapshot_path, out_dir, site):
+def build(base_path, snapshot_path, out_dir, site, base_version=BASE_VERSION):
     base_path = Path(base_path).expanduser().resolve(strict=True)
     snapshot_path = Path(snapshot_path).expanduser().resolve(strict=True)
     out_dir = Path(out_dir).expanduser().absolute()
@@ -224,10 +234,10 @@ def build(base_path, snapshot_path, out_dir, site):
     profile = configured_profile("qn90a", site)
     snapshot_bytes = snapshot_path.read_bytes()
     snapshot = json.loads(snapshot_bytes)
-    base_payload, expected = verify_base(base_path, profile, snapshot)
-    trial_version = "0.4.12"
-    restore_version = "0.4.13"
-    if package_version(base_path, profile) != BASE_VERSION:
+    base_payload, expected = verify_base(base_path, profile, snapshot, base_version)
+    trial_version = bump(base_version, 1)
+    restore_version = bump(base_version, 2)
+    if package_version(base_path, profile) != base_version:
         raise Refused("Source package version changed during validation")
     builder = Builder(profile, {"artifacts": {}}, out_dir / "signing-work")
     outputs = []
@@ -277,7 +287,7 @@ def build(base_path, snapshot_path, out_dir, site):
         "device": "qn90a",
         "package": PACKAGE,
         "app_id": APP_ID,
-        "baseline_version": BASE_VERSION,
+        "baseline_version": base_version,
         "baseline_wgt": {"path": str(base_path), "sha256": sha(base_path.read_bytes())},
         "baseline_snapshot": {
             "path": str(snapshot_path),
@@ -308,8 +318,15 @@ def main(argv=None):
     parser.add_argument("--base-wgt", type=Path, required=True)
     parser.add_argument("--snapshot", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument(
+        "--base-version",
+        default=BASE_VERSION,
+        help="Installed Hub version the signed source WGT and snapshot must both match",
+    )
     args = parser.parse_args(argv)
-    result = build(args.base_wgt, args.snapshot, args.output_dir, load_site())
+    result = build(
+        args.base_wgt, args.snapshot, args.output_dir, load_site(), args.base_version
+    )
     print(json.dumps(result, sort_keys=True), flush=True)
 
 

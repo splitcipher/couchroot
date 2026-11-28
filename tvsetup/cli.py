@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import json
+import math
 import errno
 import os
 from pathlib import Path
@@ -22,10 +23,16 @@ from .config import COMPONENTS, LAUNCHER_COMPONENTS, profile, resolve, selected
 from .engine import Engine, pending, run_id
 from .nas import NAS
 from .operations import Driver
+from .hub_agent import HubAgentTransport
+from .ssh_transport import ENV as SSH_STATE_ENV, SshTransport
 from .planner import plan, order_actions, Action
 from .transport import Transport
 from .site import load_site, configured_profile, binding
-from .observation import observe
+from .observation import (
+    filter_nas_verification,
+    observe,
+    reboot_verifiable_components,
+)
 from .reboot import reboot_command
 
 
@@ -43,6 +50,11 @@ def parser():
             help="Private connection/trust config; defaults to TV_SETUP_SITE or ~/.config/samsung-tv-hub/site.json",
         )
         c.add_argument("--device", choices=accepted_devices(), required=True)
+        c.add_argument(
+            "--agent",
+            type=Path,
+            help="UI-only: authenticated native-agent enrollment client.json for loopback deployment",
+        )
         c.add_argument(
             "--json",
             action="store_true",
@@ -124,6 +136,26 @@ def parser():
             )
         if name == "rollback":
             c.add_argument("--run", required=True, help="Private run ID to roll back")
+    for name in ("repair-sdk-host", "external-sdk-host"):
+        repair = sub.add_parser(name)
+        repair.add_argument("--site", type=Path)
+        repair.add_argument("--device", choices=accepted_devices(), required=True)
+        repair.add_argument(
+            "--agent",
+            type=Path,
+            required=True,
+            help="Authenticated native-agent enrollment client.json",
+        )
+        repair.add_argument("--resume", metavar="RUN_ID")
+        if name == "external-sdk-host":
+            repair.add_argument(
+                "--test-rollback",
+                action="store_true",
+                help="Deliberately leave rollback armed, then verify its real on-device execution",
+            )
+        repair.add_argument("--yes", action="store_true")
+        repair.add_argument("--non-interactive", action="store_true")
+        repair.add_argument("--json", action="store_true")
     return p
 
 
@@ -200,6 +232,14 @@ def accept(args):
         raise Refused("Cancelled before changes")
 
 
+def reconcile_instruction(identifier, doc):
+    if doc.get("scope") == "sdk-host-repair":
+        return "repair-sdk-host --resume " + identifier
+    if doc.get("scope") == "sdk-host-external":
+        return "external-sdk-host --resume " + identifier
+    return "apply --resume " + identifier + " or rollback --run " + identifier
+
+
 def verification(profile_value, state, components=None):
     results = {}
     try:
@@ -227,15 +267,50 @@ def verification(profile_value, state, components=None):
         except (ValueError, TypeError):
             boot = {}
         results["startup"] = "autonomous startup not established"
+        if not isinstance(boot, dict):
+            boot = {}
+        def finite_number(value):
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                return False
+            try:
+                return math.isfinite(value)
+            except OverflowError:
+                return False
+        entered = boot.get("entered")
         if (
-            boot.get("boot") == state["boot"]
+            boot.get("schema") in (None, 1)
+            and boot.get("boot") == state["boot"]
             and boot.get("accepted") is True
             and boot.get("outcome") == "foreground-confirmed"
-            and 0 <= boot.get("entered", 1000) <= 120
+            and finite_number(entered) and 0 <= entered <= 120
         ):
             results["startup"] = (
                 "boot relay independently confirmed Hub on current boot"
             )
+        uptime, elapsed = boot.get("bootUptime"), boot.get("elapsed")
+        stable = boot.get("stable")
+        if (
+            boot.get("schema") == 2
+            and isinstance(state.get("boot"), str) and bool(state["boot"])
+            and boot.get("boot") == state["boot"]
+            and isinstance(boot.get("sendPossible"), bool)
+            and boot.get("outcome") == "framework-foreground-stable-physical-unknown"
+            and boot.get("foreground") == "MiniHub001.Hub"
+            and isinstance(stable, int) and not isinstance(stable, bool) and stable >= 2
+            and finite_number(uptime) and 0 <= uptime < 120
+            and finite_number(elapsed) and 0 <= elapsed and uptime + elapsed <= 121
+            and boot.get("physical_ready") == "unknown"
+        ):
+            if boot.get("sendPossible") is True:
+                results["startup"] = (
+                    "relay observed stable Hub framework foreground on current boot; "
+                    "launch delivery and physical presentation/input remain unknown"
+                )
+            else:
+                results["startup"] = (
+                    "stable Hub framework foreground observed on current boot; "
+                    "autonomous launch not established; physical presentation/input unknown"
+                )
     else:
         text = state["boot_status"]
         results["startup"] = "native splash/Hub startup not established"
@@ -245,6 +320,47 @@ def verification(profile_value, state, components=None):
             and "resume=True" in text
         ):
             results["startup"] = "native splash acknowledged Hub resume on current boot"
+    if (
+        profile_value["id"] == "qn90a"
+        and components is not None
+        and "ad-markers" in components
+    ):
+        from . import qn90a_markers
+
+        all_installed = all(
+            state.get("files", {}).get(spec["marker"])
+            == qn90a_markers.marker_sha256(fam)
+            for fam, spec in qn90a_markers.FAMILIES.items()
+        )
+        units = state.get("ad_marker_units") or {}
+        all_services = [
+            svc
+            for fam in sorted(qn90a_markers.FAMILIES)
+            for svc in qn90a_markers.FAMILIES[fam]["service_names"]
+        ]
+        probe_complete = bool(all_services) and all(
+            isinstance(units.get(svc), dict)
+            and {"condition", "active", "pid"} <= units[svc].keys()
+            for svc in all_services
+        )
+        all_excluded = probe_complete and all(
+            units[svc]["condition"] == "no"
+            and units[svc]["active"] == "inactive"
+            and units[svc]["pid"] == "0"
+            for svc in all_services
+        )
+        if not all_installed:
+            results["ad-markers"] = "ad/ACR markers not established"
+        elif not probe_complete:
+            results["ad-markers"] = "ad/ACR systemd exclusion status unavailable"
+        elif all_excluded:
+            results["ad-markers"] = (
+                "reviewed ad/ACR markers installed and gated services excluded on current boot"
+            )
+        else:
+            results["ad-markers"] = (
+                "reviewed ad/ACR markers installed; systemd exclusion not established (reboot required)"
+            )
     if components is not None:
         results = {k: v for k, v in results.items() if k in components}
     results["scope"] = (
@@ -253,11 +369,45 @@ def verification(profile_value, state, components=None):
     return results
 
 
-def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
+OBSERVE_ATTEMPT_SECONDS = 45.0
+VERIFICATION_FAILURE_TERMS = (
+    "not established",
+    "not observed",
+    "not verified",
+    "unavailable",
+)
+
+
+def _failing_verification_items(observations):
+    return [
+        (key, value)
+        for key, value in observations.items()
+        if key != "scope"
+        and any(term in value for term in VERIFICATION_FAILURE_TERMS)
+    ]
+
+
+def reboot_verify(profile_value, tv, evidence, seconds, nas=None, components=None):
     if not 30 <= seconds <= 300:
         raise Refused("--wait-seconds must be 30..300")
+    selected_components = list(components) if components is not None else None
+    if selected_components is not None and not reboot_verifiable_components(
+        profile_value, selected_components
+    ):
+        allowed = "startup, telemetry, dashboard" + (
+            ", or ad-markers" if profile_value["id"] == "qn90a" else ""
+        )
+        raise Refused(
+            "Selected components have no post-reboot verification checks; select "
+            + allowed
+        )
     before = tv.snapshot(privileged=True)
-    record = dict(before_boot=before["boot"], phase="requesting", hub_launches=0)
+    record = dict(
+        before_boot=before["boot"],
+        phase="requesting",
+        hub_launches=0,
+        components=selected_components,
+    )
     path = evidence / "reboot-verification.json"
     atomic_json(path, record)
     # Submitted once. No postboot launcher, service start, key or settings operation.
@@ -274,28 +424,34 @@ def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
+        attempt_budget = min(remaining, OBSERVE_ATTEMPT_SECONDS)
         try:
-            result = observe(profile_value, evidence, nas, remaining)
+            result = (
+                observe(profile_value, evidence, nas, attempt_budget)
+                if selected_components is None
+                else observe(
+                    profile_value,
+                    evidence,
+                    nas,
+                    attempt_budget,
+                    components=selected_components,
+                )
+            )
             if time.monotonic() >= deadline:
                 break
             if result["boot"] == before["boot"]:
+                record["connection"] = "still on pre-reboot boot " + before["boot"]
+                atomic_json(path, record)
                 continue
             latest = result["verification"]
-            record.update(after_boot=result["boot"], observations=latest)
-            failed = any(
-                any(
-                    term in value
-                    for term in (
-                        "not established",
-                        "not observed",
-                        "not verified",
-                        "unavailable",
-                    )
-                )
-                for key, value in latest.items()
-                if key != "scope"
+            record.update(
+                after_boot=result["boot"],
+                observations=latest,
+                connection="connected",
             )
-            if not failed:
+            checked_keys = [k for k in latest if k != "scope"]
+            failed_items = _failing_verification_items(latest)
+            if checked_keys and not failed_items:
                 record["phase"] = "verified"
                 atomic_json(path, record)
                 return latest
@@ -304,7 +460,9 @@ def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
             record["connection"] = (
                 "observation timed out; diagnostic cleanup unconfirmed"
             )
-            break
+            atomic_json(path, record)
+            if time.monotonic() >= deadline:
+                break
         except KeyboardInterrupt:
             record["phase"] = "unverified"
             record["connection"] = (
@@ -317,32 +475,63 @@ def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
             atomic_json(path, record)
     record["phase"] = "unverified"
     atomic_json(path, record)
+    if record.get("after_boot") and isinstance(record.get("observations"), dict):
+        failed_items = _failing_verification_items(record["observations"])
+        detail = (
+            "; ".join(f"{k}: {v}" for k, v in failed_items)
+            if failed_items
+            else "no selected component verification returned before deadline"
+        )
+    else:
+        detail = "new boot not observed (" + record.get("connection", "no response") + ")"
     raise Refused(
-        "Reboot startup not verified within deadline. No Hub launch was sent. Inspect "
-        + str(path)
+        f"Reboot verification not verified within deadline ({seconds}s): {detail}. "
+        "No Hub launch was sent. Inspect " + str(path)
     )
+
+
+SSH_ACTIVATE_SETTLE_SECONDS = 15.0
+SSH_ACTIVATE_POLL_SECONDS = 0.5
 
 
 def activate(driver, doc, path):
     doc["activation"] = "requesting"
     atomic_json(path, doc)
-    if (
+    if doc.get("scope") == "ui" and isinstance(driver.tv, HubAgentTransport):
+        driver.tv.launch_hub()
+    elif (
         doc.get("scope") == "ui"
         or driver.profile["id"] == "qn90a"
         or not (set(selected(driver.choices)) & {"startup", "splash", "screensaver"})
     ):
-        driver.tv.sdk(
-            "set -eu\napp_launcher -k MiniHub001.Hub || true\napp_launcher -s MiniHub001.Hub\n"
-        )
+        if isinstance(driver.tv, SshTransport):
+            driver.tv.launch_hub()
+        else:
+            driver.tv.sdk(
+                "set -eu\napp_launcher -k MiniHub001.Hub || true\napp_launcher -s MiniHub001.Hub\n"
+            )
     else:
         driver.tv.root("systemctl restart AT-HUB.service\n", namespace=True)
-    if doc.get("scope") == "ui":
-        if (
-            driver.tv.snapshot()["settings"].get(
+    if doc.get("scope") == "ui" and not isinstance(driver.tv, HubAgentTransport):
+        if isinstance(driver.tv, SshTransport):
+            deadline = time.monotonic() + SSH_ACTIVATE_SETTLE_SECONDS
+            foreground = ""
+            while True:
+                remaining = deadline - time.monotonic()
+                foreground = driver.tv.foreground_app(
+                    timeout=min(10.0, max(1.0, remaining))
+                )
+                if foreground == "MiniHub001.Hub":
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(SSH_ACTIVATE_POLL_SECONDS, remaining))
+        else:
+            foreground = driver.tv.snapshot()["settings"].get(
                 "memory/appfw/current_fullscreen_appid"
             )
-            != "MiniHub001.Hub"
-        ):
+        if foreground != "MiniHub001.Hub":
             raise Refused(
                 "Hub launch submitted but foreground not confirmed; inspect the TV before retrying"
             )
@@ -415,8 +604,16 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
     os.umask(0o077)
     args = parser().parse_args(argv)
     try:
+        if args.command in ("repair-sdk-host", "external-sdk-host"):
+            if ui_only or launcher_only:
+                raise Refused("SDK-host repair is a full-setup maintenance scope")
+            from .sdk_host_repair import cli_main
+
+            return cli_main(args)
         if ui_only and launcher_only:
             raise Refused("Conflicting setup scopes")
+        if getattr(args, "agent", None) is not None and not ui_only:
+            raise Refused("--agent is available only for deploy-ui Hub updates")
         site = load_site(args.site)
         p = configured_profile(args.device, site)
         target_binding = binding(site, args.device)
@@ -474,6 +671,13 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         "Run destination/trust differs or predates site binding; recover using its original checkout and configuration"
                     )
                 choices = resolve(args.device, doc["choices"])
+                transport_kind = transport_name(args)
+                if doc.get("transport", "sdb") != transport_kind:
+                    raise Refused(
+                        "This run requires its original "
+                        + doc.get("transport", "sdb")
+                        + " transport; do not switch deployment channels during recovery"
+                    )
                 local_only = (
                     args.command == "apply"
                     and doc.get("phase") in ("configuration-applied", "finalizing")
@@ -491,11 +695,30 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         for row in doc.get("actions", [])
                     )
                 )
-                tv = None if local_only else Transport(p, folder / "evidence")
+                managed_update = (
+                    doc.get("scope") == "autonomous-root-pilot"
+                    and doc.get("coordinator") is not None
+                )
+                if managed_update:
+                    local_only = False
+                    from .autonomous_root_trial import PilotTransport, PilotDriver
+                tv = (
+                    None
+                    if local_only
+                    else (
+                        PilotTransport(p, folder / "evidence", doc["pilot"]["files"])
+                        if managed_update
+                        else HubAgentTransport(p, folder / "evidence", args.agent)
+                        if args.agent
+                        else default_transport(p, folder / "evidence")
+                    )
+                )
                 nas = NAS(folder, site.get("nas"))
                 if tv is not None:
                     stack.callback(tv.close)
                 driver = None if local_only else Driver(tv, p, choices, folder, nas)
+                if managed_update:
+                    driver = PilotDriver(tv, p, choices, folder, nas)
                 engine = Engine(
                     driver,
                     folder,
@@ -546,7 +769,14 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         )
                     return 3 if manual else 0
                 engine.reconcile(args.retry_unchanged)
-                engine.apply()
+                if ui_only or managed_update:
+                    engine.apply_with_recovery()
+                else:
+                    engine.apply()
+                if managed_update:
+                    from .coordinator_start import finish
+
+                    finish(engine)
                 engine.finalize()
                 print(
                     json.dumps(dict(run=identity, phase=engine.doc["phase"]))
@@ -554,12 +784,18 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                     else "Completed run " + identity + "."
                 )
                 return 0
-            unfinished = pending(STATE, args.device)
+            from .sdk_host_repair import pending_repairs
+
+            unfinished = pending(STATE, args.device) + pending_repairs(
+                STATE, args.device
+            )
             if args.command == "apply" and unfinished:
                 raise Refused(
                     "Unfinished run "
                     + unfinished[0][0]
-                    + ": use apply --resume or rollback --run before a new apply"
+                    + ": use "
+                    + reconcile_instruction(*unfinished[0])
+                    + " before a new apply"
                 )
             if launcher_only:
                 choices = resolve(
@@ -599,7 +835,11 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 if args.command == "apply"
                 else STATE / "inspections" / identifier
             )
-            tv = Transport(p, folder / "evidence")
+            tv = (
+                HubAgentTransport(p, folder / "evidence", args.agent)
+                if args.agent
+                else default_transport(p, folder / "evidence")
+            )
             nas = NAS(folder, site.get("nas"))
             stack.callback(tv.close)
             state = tv.snapshot(
@@ -613,6 +853,16 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
             proposal = plan(
                 p, choices, state, read_json(STATE / (args.device + "-ledger.json"))
             )
+            # Loopback exists so the SDB-acquired root worker can return after setup.
+            # The SSH service starts from its own boot hook and needs neither.
+            if (
+                not ui_only
+                and not isinstance(tv, SshTransport)
+                and state.get("developer_host") != "127.0.0.1"
+            ):
+                proposal.issues.append(
+                    "Developer Mode host must be loopback; run repair-sdk-host before setup"
+                )
             if "telemetry" in selected(choices):
                 try:
                     nas.check_pairing(proposal, p, state)
@@ -646,17 +896,14 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 ui_scope(choices, proposal.actions)
             if launcher_only:
                 launcher_scope(choices, proposal.actions)
-            unfinished = pending(STATE, args.device)
+            unfinished = pending(STATE, args.device) + pending_repairs(
+                STATE, args.device
+            )
             for run, doc in unfinished:
                 proposal.issues.append(
-                    "Unfinished run "
-                    + run
-                    + ": use apply --resume "
-                    + run
-                    + " or rollback --run "
-                    + run
+                    "Unfinished run " + run + ": use " + reconcile_instruction(run, doc)
                 )
-                for row in doc["actions"]:
+                for row in doc.get("actions", []):
                     if row["phase"] in (
                         "applying",
                         "uncertain",
@@ -672,38 +919,34 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         raise Refused(
                             "Reconcile partial runs before reboot verification"
                         )
-                    result = reboot_verify(p, tv, folder, args.wait_seconds, nas)
+                    result = reboot_verify(
+                        p,
+                        tv,
+                        folder,
+                        args.wait_seconds,
+                        nas,
+                        components=selected(choices),
+                    )
                 else:
                     result = verification(p, state, selected(choices))
                     if set(selected(choices)) & {"telemetry", "dashboard"}:
                         try:
+                            nas_ver = nas.verify(
+                                args.device,
+                                state["boot"],
+                                (state.get("preferences") or {}).get(
+                                    "enabled", True
+                                ),
+                            )
                             result.update(
-                                nas.verify(
-                                    args.device,
-                                    state["boot"],
-                                    (state.get("preferences") or {}).get(
-                                        "enabled", True
-                                    ),
-                                )
+                                filter_nas_verification(nas_ver, selected(choices))
                             )
                         except Exception:
                             result["receiver"] = (
                                 "receiver/dashboard verification unavailable"
                             )
                 summary(proposal, args.json, dict(verification=result))
-                failed = any(
-                    any(
-                        term in value
-                        for term in (
-                            "not established",
-                            "not observed",
-                            "not verified",
-                            "unavailable",
-                        )
-                    )
-                    for key, value in result.items()
-                    if key != "scope"
-                )
+                failed = bool(_failing_verification_items(result))
                 return 2 if proposal.actions or proposal.issues or failed else 0
             if args.command != "apply":
                 summary(proposal, args.json)
@@ -723,6 +966,8 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 scope="ui" if ui_only else "launcher-web" if launcher_only else "setup",
             )
             engine.prepare(proposal, state)
+            engine.doc["transport"] = transport_name(args)
+            engine.save()
             proposal.actions = [
                 Action(**row["action"]) for row in engine.doc["actions"]
             ]
@@ -752,7 +997,10 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 engine.doc["phase"] = "cancelled"
                 engine.save()
                 raise
-            engine.apply()
+            if ui_only:
+                engine.apply_with_recovery()
+            else:
+                engine.apply()
             engine.finalize()
             if args.activate:
                 try:
@@ -812,6 +1060,19 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
             file=sys.stderr,
         )
         return 1
+
+
+def transport_name(args):
+    """Recorded in the journal so recovery cannot silently change channel."""
+    return "agent" if args.agent else "ssh" if os.environ.get(SSH_STATE_ENV) else "sdb"
+
+
+def default_transport(profile, evidence):
+    """Pinned root SSH when its state directory is configured, otherwise SDB."""
+    state = os.environ.get(SSH_STATE_ENV)
+    if state:
+        return SshTransport(profile, evidence, state)
+    return Transport(profile, evidence)
 
 
 def cli_overrides(args):

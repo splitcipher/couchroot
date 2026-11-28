@@ -113,6 +113,16 @@ class CLITests(unittest.TestCase):
         self.assertTrue(resolved.call_args.kwargs['first_run'])
         self.assertNotIn('cleanup',json.loads(out)['states'])
         self.assertNotIn('telemetry',json.loads(out)['states'])
+
+    def test_full_setup_requires_loopback(self):
+        with patch('tvsetup.cli.Transport') as transport:
+            transport.return_value.snapshot.return_value={**accepted('qn90a'),'developer_host':'192.0.2.75'}
+            code,out,err=self.invoke('plan','--device','qn90a','--components','hub','--json')
+            self.assertEqual(code,2)
+            self.assertIn('repair-sdk-host',json.loads(out)['issues'][0])
+            code,out,err=self.invoke('apply','--device','qn90a','--components','hub','--yes','--non-interactive','--json')
+            self.assertEqual(code,1)
+            self.assertIn('repair-sdk-host',out)
         completed = {
             'schema':2,'device':'qn90a','target_binding':binding(load_site(self.site),'qn90a'),
             'phase':'complete','actions':[],
@@ -132,6 +142,18 @@ class CLITests(unittest.TestCase):
         self.assertFalse(resolved.call_args.kwargs['first_run'])
         self.assertIn('cleanup',json.loads(out)['states'])
         self.assertIn('telemetry',json.loads(out)['states'])
+
+    def test_pending_sdk_host_repair_has_the_correct_resume_remedy(self):
+        journal = self.root/'state/sdk-host-repairs/stuck/journal.json'
+        atomic_json(journal, {'scope':'sdk-host-repair','device':'qn90a','phase':'armed'})
+        code,out,err=self.invoke('plan','--device','qn90a','--components','hub','--json')
+        self.assertEqual(code,2,err)
+        issue = next(x for x in json.loads(out)['issues'] if 'stuck' in x)
+        self.assertIn('repair-sdk-host --resume stuck',issue)
+        self.assertNotIn('apply --resume stuck',issue)
+        code,out,err=self.invoke('apply','--device','qn90a','--components','hub','--yes','--non-interactive')
+        self.assertEqual(code,1)
+        self.assertIn('repair-sdk-host --resume stuck',out+err)
 
     def test_noninteractive_mutation_requires_yes_before_transport(self):
         code,out,err=self.invoke('apply','--device','qn90a','--json')
@@ -172,6 +194,29 @@ class CLITests(unittest.TestCase):
             code,out,err=self.invoke('apply','--device','qn90a','--resume',e.folder.name,'--yes','--json')
         self.assertEqual(code,0,err);self.assertEqual(json.loads(out)['phase'],'complete')
 
+    def test_updated_agent_resume_cannot_skip_coordinator_readiness(self):
+        e = self.pending_local_run()
+        e.doc.update(scope='autonomous-root-pilot', local_before=None,
+                     pilot={'status':'disabled-update', 'files':[]}, coordinator={'verified':False})
+        e.save()
+        from unittest.mock import Mock
+        with patch('tvsetup.autonomous_root_trial.PilotTransport', return_value=Mock()) as transport, \
+             patch('tvsetup.coordinator_start.finish', side_effect=Refused('coordinator unverified')) as finish:
+            code,out,err=self.invoke('apply','--device','qn90a','--resume',e.folder.name,'--yes','--json')
+        self.assertEqual(code,1)
+        self.assertIn('coordinator unverified',err)
+        transport.assert_called_once()
+        finish.assert_called_once()
+        self.assertEqual(read_json(e.path)['phase'],'configuration-applied')
+        def ready(engine):
+            engine.doc['coordinator']['verified'] = True
+            engine.save()
+        with patch('tvsetup.autonomous_root_trial.PilotTransport', return_value=Mock()), \
+             patch('tvsetup.coordinator_start.finish', side_effect=ready):
+            code,out,err=self.invoke('apply','--device','qn90a','--resume',e.folder.name,'--yes','--json')
+        self.assertEqual(code,0,err)
+        self.assertEqual(read_json(e.path)['phase'],'complete')
+
     def test_new_apply_is_blocked_before_privileged_inspection_when_finalization_is_pending(self):
         e=self.pending_local_run()
         with patch('tvsetup.cli.Transport',side_effect=AssertionError('contacted TV')):
@@ -187,12 +232,15 @@ class CLITests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
-    def test_source_change_refuses_reconciliation_before_any_device_call(self):
+    def test_source_change_does_not_dead_end_reconciliation(self):
         with tempfile.TemporaryDirectory() as folder:
-            d=FakeDriver();e=Engine(d,Path(folder),'qn90a',{})
+            d=FakeDriver();d.fail='after';e=Engine(d,Path(folder),'qn90a',{})
             e.prepare(Plan('qn90a',actions=[Action('1','home','file',None,'after',{'path':'/test'})]),d.snapshot())
-            with patch('tvsetup.engine.source_revision',return_value='changed'),patch.object(d,'snapshot',side_effect=AssertionError('contacted TV')):
-                with self.assertRaisesRegex(Refused,'Source changed'):e.reconcile()
+            with self.assertRaises(Refused):e.apply()
+            with patch('tvsetup.engine.source_revision',return_value='changed'):
+                e.reconcile();e.apply();e.rollback()
+            self.assertEqual(d.executions,1)
+            self.assertIsNone(d.state['files']['/test'])
     def test_both_models_lost_reply_reconcile_and_rollback_preserve_external_change(self):
         for device in ('qn90a','s90d'):
             with self.subTest(device=device),tempfile.TemporaryDirectory() as folder:

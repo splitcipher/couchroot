@@ -55,6 +55,12 @@ function config(data) {
   )
     throw Error('Boot launcher is QN90A-only');
   if (
+    data &&
+    data.allow_public_shell !== undefined &&
+    typeof data.allow_public_shell !== 'boolean'
+  )
+    throw Error('Invalid public shell policy');
+  if (
     !data ||
     data.schema !== 1 ||
     !['qn90a', 's90d'].includes(data.device) ||
@@ -141,6 +147,126 @@ function validateRequest(v) {
     throw Error('Invalid command request');
   return v;
 }
+
+const OPERATION_FIELDS = {
+  'file.open': ['op', 'path'],
+  'file.begin': ['op', 'path', 'size', 'sha256', 'expected_sha256'],
+  'file.read': ['op', 'transfer_id', 'offset', 'length'],
+  'file.write': ['op', 'transfer_id', 'offset', 'sha256'],
+  'file.status': ['op', 'transfer_id'],
+  'file.commit': ['op', 'transfer_id'],
+  'file.close': ['op', 'transfer_id'],
+  'job.start': ['op', 'id', 'command', 'timeout_ms', 'profile'],
+  'job.status': ['op', 'id'],
+  'job.output': ['op', 'id', 'stdout_cursor', 'stderr_cursor'],
+  'job.cancel': ['op', 'id'],
+  'job.forget': ['op', 'id'],
+  'app.exec': ['op', 'command', 'timeout_ms'],
+  'helper.prepare': ['op', 'path', 'sha256'],
+  'helper.release': ['op', 'helper_id'],
+};
+
+// Public operations have a deliberately closed schema. Commands are bounded but
+// remain a distinct opt-in policy; this validator only rejects malformed input
+// before dispatch and never normalizes it into a different operation.
+function validateOperation(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v))
+    throw Error('Invalid worker operation');
+  const fields = OPERATION_FIELDS[v.op];
+  if (!fields) throw Error('Unknown worker operation');
+  if (Object.keys(v).some((k) => !fields.includes(k)))
+    throw Error('Unknown worker operation field');
+  const digest = (k) => typeof v[k] === 'string' && /^[a-f0-9]{64}$/.test(v[k]);
+  const id = (k) =>
+    typeof v[k] === 'string' && /^[-a-zA-Z0-9]{16,64}$/.test(v[k]);
+  const transfer = (k) =>
+    typeof v[k] === 'string' && /^[a-f0-9]{32}$/.test(v[k]);
+  const integer = (k, min, max) =>
+    Number.isSafeInteger(v[k]) && v[k] >= min && v[k] <= max;
+  const path = (k) =>
+    typeof v[k] === 'string' &&
+    v[k].startsWith('/') &&
+    Buffer.byteLength(v[k]) <= 4096 &&
+    !v[k].includes('\0');
+  const command = (k) =>
+    typeof v[k] === 'string' &&
+    v[k].trim().length > 0 &&
+    Buffer.byteLength(v[k]) <= 16384 &&
+    !v[k].includes('\0');
+  switch (v.op) {
+    case 'file.open':
+      if (!path('path')) throw Error('Invalid file path');
+      break;
+    case 'file.begin':
+      if (
+        !path('path') ||
+        !integer('size', 0, 2147483648) ||
+        !digest('sha256') ||
+        !(v.expected_sha256 === 'absent' || digest('expected_sha256'))
+      )
+        throw Error('Invalid upload metadata');
+      break;
+    case 'file.read':
+      if (
+        !transfer('transfer_id') ||
+        !integer('offset', 0, 2147483648) ||
+        !integer('length', 1, 1048576)
+      )
+        throw Error('Invalid byte range');
+      break;
+    case 'file.write':
+      if (
+        !transfer('transfer_id') ||
+        !integer('offset', 0, 2147483647) ||
+        !digest('sha256')
+      )
+        throw Error('Invalid upload chunk');
+      break;
+    case 'file.status':
+    case 'file.commit':
+    case 'file.close':
+      if (!transfer('transfer_id')) throw Error('Invalid transfer ID');
+      break;
+    case 'job.start':
+      if (
+        !id('id') ||
+        !command('command') ||
+        !integer('timeout_ms', 100, 86400000) ||
+        !['root', 'app'].includes(v.profile)
+      )
+        throw Error('Invalid job request');
+      break;
+    case 'job.status':
+    case 'job.cancel':
+    case 'job.forget':
+      if (!id('id')) throw Error('Invalid job ID');
+      break;
+    case 'job.output':
+      if (
+        !id('id') ||
+        !integer('stdout_cursor', 0, Number.MAX_SAFE_INTEGER) ||
+        !integer('stderr_cursor', 0, Number.MAX_SAFE_INTEGER)
+      )
+        throw Error('Invalid job output cursor');
+      break;
+    case 'app.exec':
+      if (!command('command') || !integer('timeout_ms', 100, 25000))
+        throw Error('Invalid app command');
+      break;
+    case 'helper.prepare':
+      if (!path('path') || !digest('sha256'))
+        throw Error('Invalid helper source or digest');
+      break;
+    case 'helper.release':
+      if (!transfer('helper_id')) throw Error('Invalid helper ID');
+      break;
+  }
+  return v;
+}
+
+function publicShellOperation(v) {
+  return v && (v.op === 'app.exec' || v.op === 'job.start');
+}
 class Journal {
   constructor(file) {
     this.file = file;
@@ -210,6 +336,31 @@ class Journal {
   }
   digest() {
     return hash(JSON.stringify(this.rows));
+  }
+  find(id) {
+    if (!/^[-a-zA-Z0-9]{16,64}$/.test(id)) throw Error('Invalid request ID');
+    const active = this.rows.find((row) => row.id === id);
+    if (active) return Object.assign({ archived: false }, active);
+    if (this.present(this.archiveDir)) {
+      this.checkArchiveDir();
+      for (const name of fs.readdirSync(this.archiveDir)) {
+        if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+        const row = JSON.parse(
+          read(path.join(this.archiveDir, name), 262144)
+        ).find((entry) => entry.id === id);
+        if (row) return Object.assign({ archived: true }, row);
+      }
+    }
+    const parent = path.dirname(this.file),
+      prefix = path.basename(this.file, '.json') + '.archive-';
+    for (const name of fs.readdirSync(parent))
+      if (name.startsWith(prefix) && name.endsWith('.json')) {
+        const row = JSON.parse(read(path.join(parent, name), 262144)).find(
+          (entry) => entry.id === id
+        );
+        if (row) return Object.assign({ archived: true }, row);
+      }
+    return null;
   }
   save(rows, timing) {
     try {
@@ -323,6 +474,8 @@ module.exports = {
   verifyFirmware,
   sdkRuntimeGuard,
   validateRequest,
+  validateOperation,
+  publicShellOperation,
   Journal,
 };
 

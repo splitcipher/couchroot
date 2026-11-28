@@ -73,7 +73,8 @@ transport against model/platform/UUID/firmware. There is no hard-coded TV addres
    expected trial hash, not evidence that the trial ran. There is intentionally
    no `apply`/`resume` path in this tool.
 
-4. Restore using that original checkout, run and site configuration:
+4. Restore using that journal, run and site configuration (a newer source checkout
+   does not block the frozen, content-checked recovery):
 
    ```sh
    python3 tools/s90d/splash.py rollback --site /private/path/site.json --live --yes --run RUN_ID
