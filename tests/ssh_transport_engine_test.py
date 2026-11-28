@@ -255,6 +255,29 @@ class SshTransportEngineTest(unittest.TestCase):
         self.assertEqual((self.dir / "pkgcmd.captured").read_bytes(), payload)
         self.assertEqual(list(self.stage.iterdir()), [])
 
+    def test_install_local_managed_guard_failure_maps_structured_refusal_and_cleans_stage(self):
+        pkg = self.dir / "app.wgt"
+        pkg.write_bytes(b"PK\x03\x04wgt")
+        with patch.object(ssh_transport, "managed_guard", lambda p: "set -eu\necho guard-failed >&2\nfalse\n"):
+            self.tv.identity_diagnostics = []
+            with self.assertRaisesRegex(Refused, "state changed since preflight") as ctx1:
+                self.tv.install_local(pkg)
+            self.assertEqual(self._jsonl("pkgcmd.jsonl"), [])
+            self.assertEqual(list(self.stage.iterdir()), [])
+            self.assertIn("guard-failed", ctx1.exception.output)
+
+            self.tv.identity_diagnostics = [("dotnet_sha256", "a" * 64, "c" * 64)]
+            with self.assertRaises(Refused) as ctx2:
+                self.tv.install_local(pkg)
+            self.assertEqual(ctx2.exception.code, "CR-ID-HASH")
+            self.assertEqual(
+                ctx2.exception.fields,
+                [{"field": "dotnet_sha256", "expected": "a" * 64, "found": "c" * 64}],
+            )
+            self.assertIn("guard-failed", ctx2.exception.output)
+            self.assertEqual(self._jsonl("pkgcmd.jsonl"), [])
+            self.assertEqual(list(self.stage.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

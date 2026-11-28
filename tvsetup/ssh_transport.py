@@ -115,13 +115,27 @@ class SshTransport(Transport):
             raise Refused("SSH connection failed or was lost; outcome unknown; inspect private evidence: " + str(record))
         return result.returncode, result.stdout, stderr
 
-    def _execute(self, script, timeout=30, label="ssh"):
+    def _execute(self, script, timeout=30, label="ssh", *, preamble=""):
         guard, marker = managed_guard(self.profile), None
-        if script.startswith(guard):
+        if guard and script.startswith(guard):
             marker = "TVSETUP_MANAGED_GUARD_OK_" + uuid.uuid4().hex
-            script = guard + "printf '%s\\n' " + Q(marker) + "\n" + script[len(guard):]
+            script = (
+                preamble + guard + "printf '%s\\n' " + Q(marker) + "\n" + script[len(guard):]
+            )
+        else:
+            script = preamble + script
         code, stdout, stderr = self.run("/bin/sh", script.encode(), timeout, label)
         stdout = stdout.decode(errors="replace")
+        if marker is None:
+            guard_ok = True
+        elif stdout.startswith(marker + "\n"):
+            guard_ok = True
+            stdout = stdout[len(marker) + 1:]
+        elif "\n" + marker + "\n" in stdout:
+            guard_ok = True
+            stdout = stdout.replace("\n" + marker + "\n", "\n", 1)
+        else:
+            guard_ok = False
         if code != 0:
             failure = Refused(
                 "SSH command completed with exit code " + str(code)
@@ -129,13 +143,13 @@ class SshTransport(Transport):
             )
             # Callers keep this as the operation's log, as with the SDK path.
             failure.output = "" if label == "read" else stdout + stderr
-            if marker is not None and marker not in stdout:
-                raise managed_guard_refusal(failure, self.identity_diagnostics, prefix=str(failure))
+            if not guard_ok:
+                wrapped = managed_guard_refusal(
+                    failure, self.identity_diagnostics, prefix=str(failure)
+                )
+                wrapped.output = failure.output
+                raise wrapped
             raise failure
-        if marker is not None:
-            stdout = stdout.replace("\n" + marker + "\n", "\n", 1)
-            if stdout.startswith(marker + "\n"):
-                stdout = stdout[len(marker) + 1:]
         return stdout
 
     def sdk(self, script, timeout=30):
@@ -240,9 +254,7 @@ class SshTransport(Transport):
             directory += "/" + part
             parents += "test ! -L " + Q(directory) + "\ntest -d " + Q(directory) + "\n"
         return self._execute(
-            # The cleanup is registered before any guard can end the script.
-            "stage=" + Q(stage) + "\ntrap 'rm -f \"$stage\"' EXIT HUP INT TERM\n"
-            + managed_guard(self.profile) + "set -eu\nPATH=/usr/bin:/bin; export PATH\n"
+            managed_guard(self.profile) + "set -eu\nPATH=/usr/bin:/bin; export PATH\n"
             + INSTALLER_IDLE + parents
             + 'test ! -L "$stage"\ntest -f "$stage"\ntest "$(stat -c %u:%g "$stage")" = 0:0\n'
             + 'test "$(sha256sum "$stage" | cut -d \' \' -f1)" = ' + digest + "\n"
@@ -252,4 +264,6 @@ class SshTransport(Transport):
             + "echo TVSETUP_INSTALL_START\n"
             + "/usr/bin/pkgcmd -i -t " + kind + ' -p "$stage" -q -G\n',
             240,
+            # Register cleanup strictly before managed_guard can exit the script.
+            preamble="stage=" + Q(stage) + "\ntrap 'rm -f \"$stage\"' EXIT HUP INT TERM\n",
         )

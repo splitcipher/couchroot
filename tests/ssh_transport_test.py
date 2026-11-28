@@ -73,6 +73,24 @@ class SshTransportTest(unittest.TestCase):
         tv = self.open()
         self.assertEqual(tv.sdk('printf "a\\nb\\n"; echo hidden >&2\n'), 'a\nb\n')
         self.assertEqual(tv.sdk(ssh_transport.managed_guard(PROFILE) + 'echo body\n'), 'body\n')
+        self.assertEqual(tv._execute(ssh_transport.managed_guard(PROFILE) + 'echo post\n', preamble='echo pre\n'), 'pre\npost\n')
+        tv.identity_diagnostics = [('dotnet_sha256', 'a' * 64, 'c' * 64)]
+        with self.assertRaises(Refused) as post_guard_err:
+            tv._execute(ssh_transport.managed_guard(PROFILE) + 'echo line1\nexit 4\n', preamble='prefix=1\n')
+        self.assertIsNone(post_guard_err.exception.code)
+        self.assertNotIn('TVSETUP_MANAGED_GUARD_OK_', post_guard_err.exception.output)
+        self.assertIn('line1', post_guard_err.exception.output)
+        # Guard failure during label="read" keeps wrapped.output redacted.
+        old_guard = ssh_transport.managed_guard
+        ssh_transport.managed_guard = lambda p: 'echo SECRET_READ >&2\nexit 1\n'
+        try:
+            with self.assertRaises(Refused) as read_guard_err:
+                tv.root_reads({'x': 'true'})
+            self.assertEqual(read_guard_err.exception.code, 'CR-ID-HASH')
+            self.assertEqual(read_guard_err.exception.output, '')
+        finally:
+            ssh_transport.managed_guard = old_guard
+            tv.identity_diagnostics = []
         with self.assertRaisesRegex(Refused, 'exit code 3'): tv.sdk('exit 3\n')
         self.assertEqual(self.records()[-1]['exit_code'], 3)
         self.assertEqual(tv.root('echo "$GUARD"\n'), '1\n')
