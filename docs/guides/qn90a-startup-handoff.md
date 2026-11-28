@@ -45,7 +45,7 @@ and signed boot relay, and Samsung's "Autorun Last App" setting.
 | --- | --- |
 | Pre-systemd saved-source and early-launch entry (`/opt/usr/apps/libave/libavePreload`) | `.venv/bin/python -m tvsetup.qn90a_early` |
 | Dispatcher hook, welcome + standby routing rules, signed relay 0.2.10 | `bin/tv-setup --components startup` |
-| Hub 0.5.3 source-role package (`D2TV=ISPBound`; signed 0.5.4 inverse prepared) | `tvsetup.qn90a_source_trial` / `scripts/prepare_qn90a_d2tv_trial.py` |
+| Hub source-role metadata (`D2TV=ISPBound`, profile-driven via `tvsetup/profiles/qn90a.json`) | Preserved on Hub builds/updates (`bin/deploy-ui`, `bin/tv-setup`); S90D omits it |
 | "Autorun Last App" (`db/menu/app_booting=1`) | Samsung menu (Settings → General → Smart Features → Autorun Last App) or guarded daemon write; outside the setup journal |
 
 **Not yet established:** repeatability across many boots (the quiet-boot,

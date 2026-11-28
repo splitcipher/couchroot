@@ -93,6 +93,13 @@ def profiles():
                 for digest in value[key].values()
             ):
                 raise Refused("Invalid digest map " + key + " in " + identity)
+        if "hub_metadata" in value:
+            meta = value["hub_metadata"]
+            if not isinstance(meta, dict) or any(
+                not isinstance(k, str) or not k or not isinstance(v, str) or not v
+                for k, v in meta.items()
+            ):
+                raise Refused("Invalid hub_metadata in TV profile " + identity)
         result[identity] = value
     if set(result) != ACCEPTED_PROFILE_IDS:
         raise Refused("TV profile registry must contain exactly qn90a and s90d")

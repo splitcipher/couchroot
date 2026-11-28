@@ -245,4 +245,99 @@ class PlannerTests(unittest.TestCase):
         db.rollback();db.executescript(route_sql(a,True))
         self.assertEqual(list(db.execute('SELECT * FROM key_filter')),[tuple(original)])
 
+    def test_hub_sources_injects_profile_metadata_only_for_qn90a(self):
+        import xml.etree.ElementTree as ET
+        from tvsetup.common import REPO
+        from tvsetup.planner import hub_sources
+        qn_profile, s90_profile = profile('qn90a'), profile('s90d')
+        self.assertEqual(qn_profile.get('hub_metadata'), {'http://samsung.com/tv/metadata/D2TV': 'ISPBound'})
+        self.assertNotIn('hub_metadata', s90_profile)
+
+        ns = {'t': 'http://tizen.org/ns/widgets'}
+        qn_xml = ET.fromstring(hub_sources('qn90a')['config.xml'])
+        qn_meta = {el.get('key'): el.get('value') for el in qn_xml.findall('t:metadata', ns)}
+        self.assertEqual(qn_meta.get('http://samsung.com/tv/metadata/D2TV'), 'ISPBound')
+        self.assertEqual(qn_meta.get('http://samsung.com/tv/metadata/use.network'), 'false')
+
+        shared_config = (REPO / 'web/config.xml').read_bytes()
+        self.assertEqual(hub_sources('s90d')['config.xml'], shared_config)
+        self.assertEqual(hub_sources(None)['config.xml'], shared_config)
+        s90_xml = ET.fromstring(hub_sources('s90d')['config.xml'])
+        s90_meta = {el.get('key'): el.get('value') for el in s90_xml.findall('t:metadata', ns)}
+        self.assertNotIn('http://samsung.com/tv/metadata/D2TV', s90_meta)
+
+    def test_find_recovery_package_and_override_respect_qn90a_hub_metadata(self):
+        import os, tempfile, zipfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from tvsetup.artifacts import Builder
+        from tvsetup.common import Refused
+        from tvsetup.operations import Driver
+        from tvsetup.planner import Action, hub_sources
+        import xml.etree.ElementTree as ET
+
+        def make_wgt(path, members):
+            with zipfile.ZipFile(path, 'w') as z:
+                for n, data in members.items():
+                    z.writestr(n, data)
+
+        def fake_verify(path, prof, pkg):
+            with zipfile.ZipFile(path) as z:
+                members = {n: z.read(n) for n in z.namelist()}
+            return members, ET.fromstring(members['config.xml']).get('version')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            runtime = {k: v for k, v in hub_sources('s90d').items() if k != 'config.xml'}
+            cfg_plain = hub_sources('s90d')['config.xml'].replace(b'version="0.5.0"', b'version="0.5.2"')
+            cfg_d2tv = hub_sources('s90d')['config.xml'].replace(b'version="0.5.0"', b'version="0.5.3"').replace(
+                b'</widget>', b'  <tizen:metadata key="http://samsung.com/tv/metadata/D2TV" value="ISPBound"/>\n</widget>'
+            )
+            wgt_plain = base / 'a-0.5.3-plain.wgt'
+            wgt_d2tv = base / 'z-0.5.3.wgt'
+            cfg_plain_same_ver = hub_sources('s90d')['config.xml'].replace(b'version="0.5.0"', b'version="0.5.3"')
+            make_wgt(wgt_plain, {**runtime, 'config.xml': cfg_plain_same_ver})
+            make_wgt(wgt_d2tv, {**runtime, 'config.xml': cfg_d2tv})
+
+            before = {'/opt/usr/apps/MiniHub001/res/wgt/' + k: sha(v) for k, v in runtime.items()}
+            action = Action(
+                '001-hub', 'hub', 'package', before, before,
+                dict(
+                    artifact='hub', package='MiniHub001',
+                    previous_version='0.5.3', previous_config_sha256=sha(cfg_d2tv),
+                ),
+            )
+            driver = Driver(None, profile('qn90a'), {}, base / 'run')
+            with patch.dict(os.environ, {'TV_SETUP_RECOVERY_DIR': str(base)}), \
+                 patch('tvsetup.operations.verify_package', side_effect=fake_verify):
+                chosen = driver.find_recovery_package(action)
+                self.assertEqual(chosen, wgt_d2tv)
+
+            # plan() records previous_config_sha256 for Hub updates.
+            st = accepted('qn90a')
+            st['files']['/opt/usr/apps/MiniHub001/res/wgt/style.css'] = '0' * 64
+            st['files']['/opt/usr/apps/MiniHub001/res/wgt/config.xml'] = sha(cfg_d2tv)
+            hub_action = next(a for a in plan(profile('qn90a'), resolve('qn90a', overrides={'components': ['hub']}), st).actions if a.component == 'hub')
+            self.assertEqual(hub_action.options.get('previous_config_sha256'), sha(cfg_d2tv))
+
+            # Override package for QN90A Hub without D2TV metadata must be refused; with D2TV accepted.
+            override_wgt = base / 'override-0.5.4.wgt'
+            cfg_override_plain = hub_sources('s90d')['config.xml'].replace(b'version="0.5.0"', b'version="0.5.4"')
+            make_wgt(override_wgt, {**runtime, 'config.xml': cfg_override_plain})
+            trust = {**profile('qn90a'), 'signing_profile': 'fixture', 'author_cert_sha256': 'a' * 64, 'distributor_cert_sha256': 'b' * 64}
+            builder = Builder(trust, {'artifacts': {'hub': str(override_wgt)}}, base / 'build')
+            with patch('tvsetup.artifacts.verify_package', side_effect=fake_verify):
+                with self.assertRaisesRegex(Refused, 'metadata'):
+                    builder.package(action)
+
+            override_ok = base / 'override-0.5.4-d2tv.wgt'
+            cfg_override_d2tv = cfg_override_plain.replace(
+                b'</widget>', b'  <tizen:metadata key="http://samsung.com/tv/metadata/D2TV" value="ISPBound"/>\n</widget>'
+            )
+            make_wgt(override_ok, {**runtime, 'config.xml': cfg_override_d2tv})
+            builder_ok = Builder(trust, {'artifacts': {'hub': str(override_ok)}}, base / 'build-ok')
+            with patch('tvsetup.artifacts.verify_package', side_effect=fake_verify):
+                out_path, _ = builder_ok.package(action)
+                self.assertTrue(out_path.exists())
+
 if __name__=='__main__':unittest.main()

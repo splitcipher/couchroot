@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass, field
 import json
+import re
 from .common import REPO, Refused, sha
 from .config import selected, validate_endpoint
 from .transport import CACHE, PREFS, SAVER, STOCK
@@ -156,6 +157,24 @@ class Plan:
         return result
 
 
+def verify_hub_metadata(config_bytes, metadata):
+    """Require each profile hub_metadata key to appear once with its exact value."""
+    if not metadata:
+        return
+    import xml.etree.ElementTree as ET
+
+    xml = ET.fromstring(config_bytes)
+    ns = {"t": "http://tizen.org/ns/widgets"}
+    values = {}
+    for el in xml.findall("t:metadata", ns):
+        key = el.get("key")
+        values.setdefault(key, []).append(el.get("value"))
+    for key, expected in metadata.items():
+        found = values.get(key, [])
+        if len(found) != 1 or found[0] != expected:
+            raise Refused("Hub config.xml missing or conflicting metadata: " + key)
+
+
 def hub_sources(device):
     """One unified TV package; None preserves the native WebView variant."""
     names = (
@@ -183,6 +202,39 @@ def hub_sources(device):
             )
             del result[name]
         return result
+    from xml.sax.saxutils import quoteattr
+    import xml.etree.ElementTree as ET
+    from .registry import profile as device_profile
+
+    metadata = device_profile(device).get("hub_metadata") or {}
+    if metadata:
+        text = result["config.xml"].decode("utf-8")
+        xml = ET.fromstring(text)
+        ns = {"t": "http://tizen.org/ns/widgets"}
+        existing = {}
+        for el in xml.findall("t:metadata", ns):
+            existing.setdefault(el.get("key"), []).append(el.get("value"))
+        additions = []
+        for key, value in metadata.items():
+            found = existing.get(key, [])
+            if found:
+                if len(found) != 1 or found[0] != value:
+                    raise Refused("Conflicting Hub config.xml metadata: " + key)
+                continue
+            additions.append(
+                f"  <tizen:metadata key={quoteattr(key)} value={quoteattr(value)}/>\n"
+            )
+        if additions:
+            closing = "</widget>"
+            if text.count(closing) != 1:
+                raise Refused("Hub config.xml must have exactly one </widget> tag")
+            idx = text.rfind(closing)
+            prefix = text[:idx]
+            if prefix and not prefix.endswith("\n"):
+                prefix += "\n"
+            text = prefix + "".join(additions) + text[idx:]
+            result["config.xml"] = text.encode("utf-8")
+        verify_hub_metadata(result["config.xml"], metadata)
     return result
 
 
@@ -432,14 +484,21 @@ def plan(profile, choices, state, ledger=None):
             p.unsupported(component, "Unregistered package files: " + pkg)
             return
         if not exists or before != expected:
+            opts = dict(
+                artifact=key,
+                package=pkg,
+                previous_version=exists[0][3] if exists else None,
+            )
+            if key == "hub" and exists:
+                cfg_hash = state["files"].get(f"/opt/usr/apps/{pkg}/res/wgt/config.xml")
+                if isinstance(cfg_hash, str) and re.fullmatch(r"[a-f0-9]{64}", cfg_hash):
+                    opts["previous_config_sha256"] = cfg_hash
             p.add(
                 component,
                 "package",
                 before if exists else None,
                 expected,
-                artifact=key,
-                package=pkg,
-                previous_version=exists[0][3] if exists else None,
+                **opts,
             )
 
     if "hub" in want:

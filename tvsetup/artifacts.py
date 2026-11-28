@@ -12,7 +12,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from .common import PRIVATE, REPO, Refused, atomic_json, run, sha
-from .planner import RENDERER, hub_sources, component_revision
+from .planner import RENDERER, hub_sources, component_revision, verify_hub_metadata
 
 DS = "http://www.w3.org/2000/09/xmldsig#"
 EXC = "http://www.w3.org/2001/10/xml-exc-c14n#"
@@ -331,6 +331,10 @@ class Builder:
                 map(int, version.split("."))
             ) <= tuple(map(int, action.options["previous_version"].split("."))):
                 raise Refused("Override must use a forward version for in-place update")
+            if key == "hub" and self.profile.get("hub_metadata"):
+                if "config.xml" not in members:
+                    raise Refused("Artifact override missing Hub config.xml")
+                verify_hub_metadata(members["config.xml"], self.profile["hub_metadata"])
             out = self.folder / (pkg + path.suffix)
             shutil.copyfile(path, out)
             return out, members
@@ -455,6 +459,10 @@ class Builder:
                 ]
             )
         members, _ = verify_package(out, self.profile, pkg)
+        if key == "hub" and self.profile.get("hub_metadata"):
+            if "config.xml" not in members:
+                raise Refused("Signed Hub package missing config.xml")
+            verify_hub_metadata(members["config.xml"], self.profile["hub_metadata"])
         return out, members
 
     def file(self, kind):

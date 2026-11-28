@@ -34,7 +34,10 @@ failure automatically attempts signed recovery after installer reconciliation.
 An uncertain recovery remains pending and must be inspected without replaying
 installation. These requirements apply to SSH, SDB and loopback agent updates.
 
-Both selections build the same unified Hub bytes. Runtime model detection
+Both selections build the same unified Hub runtime assets, while model-specific
+manifest metadata comes from the device profile (`tvsetup/profiles/qn90a.json`
+adds `D2TV=ISPBound` so QN90A UI updates preserve quiet-boot source registration;
+S90D omits it). Runtime model detection
 selects model-specific behavior; each TV still uses its own signing profile,
 identity checks, backup and recovery journal.
 

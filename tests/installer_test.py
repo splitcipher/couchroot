@@ -102,7 +102,8 @@ class InstallerTests(unittest.TestCase):
     def test_web_bundle_is_unified_unsigned_and_repeatable(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, 'main') as engine:
             root = Path(tmp)
-            unified = []
+            runtime_maps = []
+            configs = {}
             for device in ('qn90a', 's90d'):
                 bundles = []
                 for n in range(2):
@@ -120,10 +121,14 @@ class InstallerTests(unittest.TestCase):
                         self.assertIn('qn90a-idle.js', z.namelist())
                         self.assertIn('device.js', z.namelist())
                         self.assertFalse(any('signature' in name for name in z.namelist()))
+                        if n == 0:
+                            runtime_maps.append({name: z.read(name) for name in z.namelist() if name != 'config.xml'})
+                            configs[device] = z.read('config.xml')
                     bundles.append((output/'MinimalHub-unsigned.wgt').read_bytes())
                 self.assertEqual(*bundles)
-                unified.append(bundles[0])
-            self.assertEqual(*unified)
+            self.assertEqual(*runtime_maps)
+            self.assertIn(b'D2TV', configs['qn90a'])
+            self.assertNotIn(b'D2TV', configs['s90d'])
             engine.assert_not_called()
 
     def test_preparation_refuses_overwrite_symlink_and_source_output(self):

@@ -43,8 +43,14 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(set(sources),set(scripts)|{'index.html','style.css','icon.png','config.xml'})
         for name,data in sources.items():self.assertEqual(data,index.encode() if name=='index.html' else (REPO/'web'/name).read_bytes())
 
-    def test_tv_sources_are_byte_identical(self):
-        self.assertEqual(hub_sources('s90d'),hub_sources('qn90a'))
+    def test_tv_sources_share_runtime_assets_and_apply_profile_metadata(self):
+        s90d, qn90a = hub_sources('s90d'), hub_sources('qn90a')
+        self.assertEqual(
+            {k: v for k, v in s90d.items() if k != 'config.xml'},
+            {k: v for k, v in qn90a.items() if k != 'config.xml'},
+        )
+        self.assertNotIn(b'D2TV', s90d['config.xml'])
+        self.assertIn(b'key="http://samsung.com/tv/metadata/D2TV" value="ISPBound"', qn90a['config.xml'])
 
     def test_unsigned_packages_have_all_scripts_and_only_manifest_assets(self):
         for device in ('s90d','qn90a'):

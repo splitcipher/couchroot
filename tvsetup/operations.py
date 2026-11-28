@@ -276,7 +276,7 @@ class Driver:
         location = os.environ.get("TV_SETUP_RECOVERY_DIR")
         if not location:
             return None
-        for path in Path(location).expanduser().glob("**/*"):
+        for path in sorted(Path(location).expanduser().glob("**/*")):
             if path.suffix not in (".wgt", ".tpk") or not path.is_file():
                 continue
             try:
@@ -292,7 +292,18 @@ class Driver:
                         ) != digest:
                             break
                     else:
-                        verify_package(path, self.profile, action.options["package"])
+                        members, version = verify_package(
+                            path, self.profile, action.options["package"]
+                        )
+                        prev_ver = action.options.get("previous_version")
+                        if prev_ver and version != prev_ver:
+                            continue
+                        prev_cfg = action.options.get("previous_config_sha256")
+                        if prev_cfg and (
+                            "config.xml" not in members
+                            or sha(members["config.xml"]) != prev_cfg
+                        ):
+                            continue
                         return path
             except (KeyError, ValueError, zipfile.BadZipFile, Refused, OSError):
                 continue
