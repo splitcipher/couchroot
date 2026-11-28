@@ -1,12 +1,10 @@
-# QN90A pre-systemd Hub launch worker. Fed to /bin/sh on stdin by the early
-# boot hook; never read or redirect stdin (use </dev/null for child commands).
-# One record and at most one submission per boot; `probe` evaluates all gates
-# once on stdout without waiting or submitting.
+# QN90A pre-systemd early relay trigger (stdin-fed by early hook; never read stdin).
+# Submits MiniHubBoot.Start once so /tmp/minimal-hub-boot/claimed stays sole owner.
 PATH=@PATH@; export PATH
 MODE=${1:-boot}
 L=@LOG@; M=@MARKERS@; R=@RUN@; U=@UPTIME@
 SUBMIT=@SUBMIT@; DEADLINE=@DEADLINE@
-HUB=MiniHub001.Hub; OWN=db/was/isp_app_id
+HUB=MiniHub001.Hub; OWN=db/was/isp_app_id; CLAIM="$M/minimal-hub-boot/claimed"
 FG=memory/appfw/current_fullscreen_appid; PM=memory/pm/state
 NL='
 '
@@ -44,6 +42,7 @@ check_settings() {
   get memory "$PM"; _cs_prc=$GET_RC; _cs_pm=$GET_VAL
   note "read owner=[$_cs_own] rc=$_cs_orc fg=[$_cs_fg] rc=$_cs_frc pm=[$_cs_pm] rc=$_cs_prc"
   SKIP=
+  if [ -e "$CLAIM" ]; then SKIP=relay-claimed; return 1; fi
   if [ "$_cs_orc" -ne 0 ] || [ "$_cs_own" != "[system] $OWN = String: $HUB" ]; then SKIP=not-owner; return 1; fi
   _cs_fp="[memory] $FG = String:"; _cs_pp="[memory] $PM = Int32: "
   if [ "$_cs_frc" -ne 0 ]; then SKIP=foreground-unreadable; return 1

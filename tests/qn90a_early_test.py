@@ -152,22 +152,27 @@ class EarlyEntry(unittest.TestCase):
                 self.assertTrue(Path(str(vendor) + '.ran').exists())
                 self.assertEqual(self.source(), 'vc-service' if tampered else 'isp-service')
 
-    def test_entry_also_starts_the_verified_launch_worker_in_boot_mode(self):
-        entry = qn90a_early.render_entry()
+    def test_entry_also_starts_the_verified_launch_worker_when_opted_in(self):
+        default_entry = qn90a_early.render_entry()
+        self.assertNotIn('/opt/couchroot-early/launch.sh', default_entry)
+        self.assertIn('rm -f /opt/couchroot-early/launch.sh', qn90a_early.install_script())
+
+        entry = qn90a_early.render_entry(include_launch=True)
         launch = qn90a_early.render_launch()
         self.assertIn(early_hook.digest(launch) + ' && exec /bin/sh -s boot < /opt/couchroot-early/launch.sh', entry)
         self.assertNotRegex(launch, '@[A-Z]+@')
-        self.assertIn('app_launcher -s MiniHub001.Hub __NO_LOADING_LAUNCH enable', launch)
+        self.assertIn('app_launcher -s MiniHubBoot.Start', launch)
         self.assertIn('User=5001', launch)
         subprocess.run(['/bin/sh', '-n'], input=launch, text=True, check=True)
-        self.assertIn('/opt/couchroot-early/launch.sh', qn90a_early.install_script())
+        self.assertIn('/opt/couchroot-early/launch.sh', qn90a_early.install_script(include_launch=True))
         self.assertIn('rm -f /opt/couchroot-early/source.sh /opt/couchroot-early/launch.sh', qn90a_early.restore_script())
 
     def test_scripts_guard_firmware_vendor_bytes_and_prior_entries(self):
-        install, restore = qn90a_early.install_script({'a' * 64}), qn90a_early.restore_script()
+        install, restore = qn90a_early.install_script({'a' * 64}), qn90a_early.restore_script({'a' * 64})
         for script in (install, restore):
             self.assertTrue(script.startswith('set -eu\ngrep -qx \'Version=T-NKM2AKUC-2310.0;\' /etc/prd_info.ini\n'))
             self.assertIn(qn90a_early.VENDOR_SHA256, script)
+            self.assertIn('a' * 64, script)
             subprocess.run(['/bin/sh', '-n'], input=script, text=True, check=True)
         self.assertIn('a' * 64, install)
         self.assertLess(install.index('libavePreload.vendor'), install.index("mv -f /opt/usr/apps/libave/libavePreload.couchroot-new"))

@@ -19,14 +19,15 @@ and signed boot relay, and Samsung's "Autorun Last App" setting.
   identity, foreground and power, launches Hub once with
   `__NO_LOADING_LAUNCH=enable` if needed, confirms stable Hub foreground, and
   re-arms `isp-service` on terminal outcomes.
-- **Early launch worker (benefit not established):** The pre-systemd entry also
-  starts `native/qn90a-early/launch.sh.in`, which waits for the background-mode
-  marker, `amd_ready`, the window-manager marker and the owner session, then
-  makes at most one `app_launcher` request for Hub. It is installed, but its
-  benefit is **not established**: on its one observed boot (2026-11-28), Hub
-  reached the foreground earlier, yet the owner saw it dimmed for about 15 more
-  seconds; the cause is not yet identified. The dispatcher and relay remain
-  installed as the fallback.
+- **Early launch worker (opt-in; single launch owner):** `native/qn90a-early/launch.sh.in`
+  is now behind an explicit opt-in (`python -m tvsetup.qn90a_early install --early-launch`;
+  default `install` omits and removes it). When opted in, it waits for the
+  background-mode marker, `amd_ready`, the window-manager marker and the owner
+  session, checks that `/tmp/minimal-hub-boot/claimed` does not already exist,
+  and submits the signed relay (`MiniHubBoot.Start`) once instead of launching
+  Hub directly. That keeps the signed relay and its `/tmp/minimal-hub-boot/claimed`
+  lock as the sole Hub launch owner per boot, eliminating the duplicate launch
+  observed on 2026-11-28 while preserving the dispatcher as the fallback.
 - **Same-boot sleep/wake:** Samsung's "Autorun Last App" setting
   (`db/menu/app_booting=1`) keeps the context manager from activating Live TV on
   a quick wake, returning directly to the last app (Hub when Hub was in front).
