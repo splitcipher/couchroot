@@ -26,9 +26,10 @@ establish painted pixels or physical remote input.
 
 ## Inventory and classification (firmware 2310.0)
 
-Baseline costs were captured on `boot_id` `aa4152bf-c531-4925-b3a6-222ca6e3b0a8`
-(uptime `1894.9 s`, `1852 MiB` RAM, `838 MiB` available, `zram0` `698 MiB`
-original / `229 MiB` compressed, `372` processes, `810` systemd units).
+Baseline costs were captured on a single baseline boot (`boot_id` redacted as
+`00000000-0000-4000-8000-000000000100`; full unredacted boot IDs stay in private
+run records) at uptime `1894.9 s`, `1852 MiB` RAM, `838 MiB` available, `zram0`
+`698 MiB` original / `229 MiB` compressed, `372` processes, `810` systemd units.
 
 | Component / Unit | Classification | Baseline Cost (RSS / Swap / CPU / Net) | Least-Invasive Control | Feature Lost | Disposition |
 | --- | --- | --- | --- | --- | --- |
@@ -65,27 +66,28 @@ resolver already sinkholes Samsung telemetry domains (for example,
 
 All arms ran on conservative startup mode (`libavePreload` `6270c573…`,
 `source.sh` only, `launch.sh` absent) with `MiniHubBoot` `0.2.10` (`attempts=1/1`
-on every boot) and `init_mode_background` on every boot. Every individual sample
-is reported below:
+on every boot) and `init_mode_background` on every boot. Each boot produced a
+distinct kernel `boot_id` (redacted below as synthetic `00000000-…` IDs; raw
+UUIDs remain in private logs). Every individual sample is reported below:
 
-| Arm | Sample | Boot ID | Foreground | `claim` (s) | `send` (s) | `hub-first` (s) | `terminal` (s) | SSH wall (s) | MemAvail (MiB) | Failed units (66 s) |
+| Arm | Sample | Redacted Boot ID | Foreground | `claim` (s) | `send` (s) | `hub-first` (s) | `terminal` (s) | SSH wall (s) | MemAvail (MiB) | Failed units (66 s) |
 | --- | --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| **Control (Arm B, no markers, Hub 0.5.3)** | `boot1` | `6a0fb4b2-1592-4574-b581-3f494ca0c98a` | `MiniHub001.Hub` | `14.260` | `14.953->17.295` | `22.207` | `22.461` | `34.86` | `793.8` | `8` |
-| Control (Arm B) | `boot2` | `f716d1c6-4ae9-458a-8730-37a63334a73f` | `MiniHub001.Hub` | `13.900` | `14.552->18.332` | `35.876` | `36.129` | `30.96` | `802.6` | `13` |
-| Control (Arm B) | `boot3` | `85196d67-4b9f-467d-9937-a0479520fba1` | `MiniHub001.Hub` | `14.646` | `15.405->17.861` | `22.884` | `23.149` | `30.83` | `781.7` | `8` |
-| Control (Arm B) | `boot4` | `cacf6aa9-33f5-42a1-906d-55621e1c1a2f` | `MiniHub001.Hub` | `15.153` | `15.770->17.877` | `23.532` | `23.783` | `34.25` | `751.7` | `8` |
-| Control (Arm B) | `boot5` | `5f3c39b3-4045-4f5d-95cc-c5e9b700ed8c` | `MiniHub001.Hub` | `12.315` | `12.934->17.936` | `23.153` | `23.656` | `30.51` | `785.0` | `12` |
-| Control (Arm B) | `boot6` | `dc301e62-29d0-4fd0-9827-660f175ea6bf` | `MiniHub001.Hub` | `12.956` | `13.577->15.458` | `21.321` | `21.574` | `31.98` | `775.7` | `15` |
-| Control (post-deploy Hub 0.5.6) | `boot1` | `5e6d2b08-eba9-4e06-bff9-7a00a08cd8a8` | `MiniHub001.Hub` | `14.985` | `15.605->17.783` | `38.162` | `38.413` | `33.84` | `763.0` | `13` |
-| **Trial 1 (`advertising` only)** | `boot1` | `ccc87102-d928-4d05-acc6-e963653f964f` | `MiniHub001.Hub` | `15.012` | `15.581->17.809` | `23.584` | `23.836` | `32.93` | `768.7` | `10` |
-| Trial 1 (`advertising` only) | `boot2` | `284de37b-196c-4398-bbb5-b8b1394b4167` | `MiniHub001.Hub` | `14.541` | `15.142->17.646` | `22.391` | `22.643` | `31.56` | `759.0` | `11` |
-| Trial 1 (`advertising` only) | `boot3` | `d890a4f2-c134-426c-941f-8d72f63bd8fe` | `MiniHub001.Hub` | `14.068` | `14.699->16.867` | `23.201` | `23.703` | `30.08` | `753.5` | `9` |
-| **Trial 2 (`canalysis` only)** | `boot1` | `f3f048a1-eb8b-47e0-a9b0-6a7d42bac2e5` | `MiniHub001.Hub` | `12.463` | `13.112->15.601` | `20.852` | `21.103` | `37.01` | `750.8` | `8` |
-| Trial 2 (`canalysis` only) | `boot2` | `d3f889ac-41a5-45cb-80d5-d9126101dfcf` | `MiniHub001.Hub` | `13.976` | `14.640->16.521` | `22.133` | `22.385` | `33.90` | `740.9` | `11` |
-| Trial 2 (`canalysis` only) | `boot3` | `74654219-04cf-422d-bf4a-15823860de29` | `MiniHub001.Hub` | `14.247` | `14.866->17.041` | `23.105` | `23.357` | `30.98` | `759.0` | `8` |
-| **Combined (`advertising` + `canalysis`)** | `boot1` | `9423c798-4355-4093-9bed-3fc7a4d4ee99` | `MiniHub001.Hub` | `14.436` | `15.055->17.212` | `22.028` | `22.290` | `33.07` | `775.5` | `11` |
-| Combined (`advertising` + `canalysis`) | `boot2` | `e54b756d-dac5-4972-9a7d-0473932b0990` | `MiniHub001.Hub` | `14.119` | `14.688->17.274` | `22.950` | `23.201` | `30.02` | `775.1` | `11` |
-| Combined (`advertising` + `canalysis`) | `boot3` | `629553b3-2b7e-4267-a60e-9214f333fb29` | `MiniHub001.Hub` | `14.137` | `14.740->16.628` | `21.496` | `21.747` | `33.22` | `754.1` | `9` |
+| **Control (Arm B, no markers, Hub 0.5.3)** | `boot1` | `00000000-0000-4000-8000-000000000101` | `MiniHub001.Hub` | `14.260` | `14.953->17.295` | `22.207` | `22.461` | `34.86` | `793.8` | `8` |
+| Control (Arm B) | `boot2` | `00000000-0000-4000-8000-000000000102` | `MiniHub001.Hub` | `13.900` | `14.552->18.332` | `35.876` | `36.129` | `30.96` | `802.6` | `13` |
+| Control (Arm B) | `boot3` | `00000000-0000-4000-8000-000000000103` | `MiniHub001.Hub` | `14.646` | `15.405->17.861` | `22.884` | `23.149` | `30.83` | `781.7` | `8` |
+| Control (Arm B) | `boot4` | `00000000-0000-4000-8000-000000000104` | `MiniHub001.Hub` | `15.153` | `15.770->17.877` | `23.532` | `23.783` | `34.25` | `751.7` | `8` |
+| Control (Arm B) | `boot5` | `00000000-0000-4000-8000-000000000105` | `MiniHub001.Hub` | `12.315` | `12.934->17.936` | `23.153` | `23.656` | `30.51` | `785.0` | `12` |
+| Control (Arm B) | `boot6` | `00000000-0000-4000-8000-000000000106` | `MiniHub001.Hub` | `12.956` | `13.577->15.458` | `21.321` | `21.574` | `31.98` | `775.7` | `15` |
+| Control (post-deploy Hub 0.5.6) | `boot1` | `00000000-0000-4000-8000-000000000107` | `MiniHub001.Hub` | `14.985` | `15.605->17.783` | `38.162` | `38.413` | `33.84` | `763.0` | `13` |
+| **Trial 1 (`advertising` only)** | `boot1` | `00000000-0000-4000-8000-000000000108` | `MiniHub001.Hub` | `15.012` | `15.581->17.809` | `23.584` | `23.836` | `32.93` | `768.7` | `10` |
+| Trial 1 (`advertising` only) | `boot2` | `00000000-0000-4000-8000-000000000109` | `MiniHub001.Hub` | `14.541` | `15.142->17.646` | `22.391` | `22.643` | `31.56` | `759.0` | `11` |
+| Trial 1 (`advertising` only) | `boot3` | `00000000-0000-4000-8000-000000000110` | `MiniHub001.Hub` | `14.068` | `14.699->16.867` | `23.201` | `23.703` | `30.08` | `753.5` | `9` |
+| **Trial 2 (`canalysis` only)** | `boot1` | `00000000-0000-4000-8000-000000000111` | `MiniHub001.Hub` | `12.463` | `13.112->15.601` | `20.852` | `21.103` | `37.01` | `750.8` | `8` |
+| Trial 2 (`canalysis` only) | `boot2` | `00000000-0000-4000-8000-000000000112` | `MiniHub001.Hub` | `13.976` | `14.640->16.521` | `22.133` | `22.385` | `33.90` | `740.9` | `11` |
+| Trial 2 (`canalysis` only) | `boot3` | `00000000-0000-4000-8000-000000000113` | `MiniHub001.Hub` | `14.247` | `14.866->17.041` | `23.105` | `23.357` | `30.98` | `759.0` | `8` |
+| **Combined (`advertising` + `canalysis`)** | `boot1` | `00000000-0000-4000-8000-000000000114` | `MiniHub001.Hub` | `14.436` | `15.055->17.212` | `22.028` | `22.290` | `33.07` | `775.5` | `11` |
+| Combined (`advertising` + `canalysis`) | `boot2` | `00000000-0000-4000-8000-000000000115` | `MiniHub001.Hub` | `14.119` | `14.688->17.274` | `22.950` | `23.201` | `30.02` | `775.1` | `11` |
+| Combined (`advertising` + `canalysis`) | `boot3` | `00000000-0000-4000-8000-000000000116` | `MiniHub001.Hub` | `14.137` | `14.740->16.628` | `21.496` | `21.747` | `33.22` | `754.1` | `9` |
 
 ### Acceptance checks and observations
 
@@ -115,9 +117,10 @@ is reported below:
   `ad-markers` into `bin/tv-setup` on 2026-11-28, live QN90A checks verified
   non-mutating adoption of the already-installed markers, journalled `apply` →
   `bin/tv-setup rollback` (exact-hash removal) → fresh `apply` (exact-hash
-  restoration), and two subsequent software reboots (`4571ac32-2aed-4e65-beb8-b4f7d2570c23`,
-  `hub-first=23.800 s`, and `93355725-ea4d-4f17-a0d1-647002b34c8f`,
-  `hub-first=19.947 s`) with `MiniHub001.Hub` foreground, root SSH active, and
+  restoration), and two subsequent software reboots (redacted IDs
+  `00000000-0000-4000-8000-000000000117`, `hub-first=23.800 s`, and
+  `00000000-0000-4000-8000-000000000118`, `hub-first=19.947 s`) with
+  `MiniHub001.Hub` foreground, root SSH active, and
   `bin/tv-setup verify --device qn90a --components ad-markers` exiting `0`.
 
 ## Applying, inspecting, and rolling back

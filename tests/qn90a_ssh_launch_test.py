@@ -47,7 +47,7 @@ class SshLaunchTest(unittest.TestCase):
             (remote / 'SshService.dll').write_text('fixture payload')
             wrapper_hash = hashlib.sha256(updated).hexdigest()
             (remote / 'wrapper.sha256').write_text(wrapper_hash)
-            (root / 'uuid').write_text('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+            (root / 'uuid').write_text('00000000-0000-4000-8000-0000000000aa')
             env = utilities(root)
             env['LAUNCH_FIXTURE'] = str(root)
             env['HOLD_SUBMISSION'] = '1' if queued else '0'

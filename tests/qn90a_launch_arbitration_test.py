@@ -120,7 +120,7 @@ class LaunchArbitrationTest(unittest.TestCase):
         self.identity = self.dir / 'prd_info.ini'
         self.identity.write_text('Model=T-NKM2AKUC;\nVersion=T-NKM2AKUC-2310.0;\n')
         self.boot_id = self.dir / 'boot_id'
-        self.boot_id.write_text('11111111-2222-4333-8444-555555555555\n')
+        self.boot_id.write_text('00000000-0000-4000-8000-000000000011\n')
         self.uptime = self.dir / 'uptime'
         self.uptime.write_text('4.39 0.00\n')
 
