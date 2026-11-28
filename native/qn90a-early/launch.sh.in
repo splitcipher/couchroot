@@ -1,0 +1,89 @@
+# QN90A pre-systemd Hub launch worker. Fed to /bin/sh on stdin by the early
+# boot hook; never read or redirect stdin (use </dev/null for child commands).
+# One record and at most one submission per boot; `probe` evaluates all gates
+# once on stdout without waiting or submitting.
+PATH=@PATH@; export PATH
+MODE=${1:-boot}
+L=@LOG@; M=@MARKERS@; R=@RUN@; U=@UPTIME@
+SUBMIT=@SUBMIT@; DEADLINE=@DEADLINE@
+HUB=MiniHub001.Hub; OWN=db/was/isp_app_id
+FG=memory/appfw/current_fullscreen_appid; PM=memory/pm/state
+NL='
+'
+umask 077
+if [ "$MODE" = boot ]; then
+  mkdir "$L" 2>/dev/null || exit 0
+  [ ! -L "$L" ] && [ -d "$L" ] || exit 0
+  # Standard input is this script: do not redirect it.
+  exec >"$L/log" 2>&1
+elif [ "$MODE" != probe ]; then exit 0; fi
+parse_time() {
+  case "$1" in ''|.|*[!0-9.]*|*.*.*) return 1 ;; esac
+  case "$1" in .*) T_S=0; _pt_f=${1#.} ;; *.*) T_S=${1%%.*}; _pt_f=${1#*.} ;; *) T_S=$1; _pt_f=0 ;; esac
+  _pt_f="${_pt_f}000"; _pt_r=${_pt_f#???}; T_MS=${_pt_f%"$_pt_r"}
+  while [ "${T_S#0}" != "$T_S" ] && [ -n "${T_S#0}" ]; do T_S=${T_S#0}; done
+  while [ "${T_MS#0}" != "$T_MS" ] && [ -n "${T_MS#0}" ]; do T_MS=${T_MS#0}; done
+  [ -n "$T_S" ] || T_S=0; [ -n "$T_MS" ] || T_MS=0; [ "${#T_S}" -le 9 ]
+}
+read_up() { UP=; if [ -r "$U" ]; then read UP _ <"$U" 2>/dev/null; fi; parse_time "$UP"; }
+ge_time() { [ "$1" -gt "$3" ] || { [ "$1" -eq "$3" ] && [ "$2" -ge "$4" ]; }; }
+past_deadline() { read_up || return 0; ge_time "$T_S" "$T_MS" "$DL_S" "$DL_MS"; }
+ready() { { [ -e "$M/init_mode_normal" ] || [ -e "$M/init_mode_background" ]; } && [ -e "$M/amd_ready" ] && [ -e "$R/.wm_ready" ] && [ -d "$R/user/5001" ]; }
+note() {
+  _nt_n=0; _nt_b=0; _nt_a=0; _nt_w=0; _nt_u=0; _nt_up=unknown; _nt_raw=
+  [ -e "$M/init_mode_normal" ] && _nt_n=1; [ -e "$M/init_mode_background" ] && _nt_b=1
+  [ -e "$M/amd_ready" ] && _nt_a=1; [ -e "$R/.wm_ready" ] && _nt_w=1; [ -d "$R/user/5001" ] && _nt_u=1
+  if [ -r "$U" ]; then read _nt_raw _ <"$U" 2>/dev/null; fi; [ -n "$_nt_raw" ] && _nt_up=$_nt_raw
+  printf '%s %s normal=%s background=%s amd=%s wm=%s user=%s\n' "$_nt_up" "$*" "$_nt_n" "$_nt_b" "$_nt_a" "$_nt_w" "$_nt_u"
+}
+get() { GET_VAL=$(buxton2ctl get "$1" "$2" 2>&1 </dev/null); GET_RC=$?; GET_VAL=${GET_VAL%%"$NL"*}; return "$GET_RC"; }
+label_val() { _lv=; case "$2" in "$1"*) _lv=${2#"$1"} ;; esac; case "$_lv" in *[!' ']*) LV=$_lv ;; *) LV=unreadable ;; esac; }
+check_settings() {
+  get system "$OWN"; _cs_orc=$GET_RC; _cs_own=$GET_VAL
+  get memory "$FG"; _cs_frc=$GET_RC; _cs_fg=$GET_VAL
+  get memory "$PM"; _cs_prc=$GET_RC; _cs_pm=$GET_VAL
+  note "read owner=[$_cs_own] rc=$_cs_orc fg=[$_cs_fg] rc=$_cs_frc pm=[$_cs_pm] rc=$_cs_prc"
+  SKIP=
+  if [ "$_cs_orc" -ne 0 ] || [ "$_cs_own" != "[system] $OWN = String: $HUB" ]; then SKIP=not-owner; return 1; fi
+  _cs_fp="[memory] $FG = String:"; _cs_pp="[memory] $PM = Int32: "
+  if [ "$_cs_frc" -ne 0 ]; then SKIP=foreground-unreadable; return 1
+  elif [ "$_cs_fg" != "$_cs_fp" ] && [ "$_cs_fg" != "$_cs_fp " ]; then label_val "$_cs_fp " "$_cs_fg"; SKIP="foreground-$LV"; return 1; fi
+  if [ "$_cs_prc" -ne 0 ]; then SKIP=display-unreadable; return 1
+  elif [ "$_cs_pm" != "${_cs_pp}1" ]; then label_val "$_cs_pp" "$_cs_pm"; SKIP="display-$LV"; return 1; fi
+  return 0
+}
+note "entered mode=$MODE uid=$(id -u </dev/null) deadline=$DEADLINE"
+if ! parse_time "$DEADLINE"; then note "deadline invalid-config"; exit 0; fi
+DL_S=$T_S; DL_MS=$T_MS
+if [ "$MODE" = probe ]; then
+  _pr_r=0; ready && _pr_r=1; _pr_dl=0; past_deadline && _pr_dl=1; check_settings || true
+  if [ "$_pr_r" -eq 0 ] && [ "$_pr_dl" -eq 1 ]; then note "probe deadline not-ready"
+  elif [ "$_pr_r" -eq 0 ]; then note "probe would-wait"
+  elif [ -e "$M/init_mode_normal" ]; then note "probe skipped normal-mode"
+  elif [ -n "$SKIP" ]; then note "probe skipped $SKIP"
+  elif [ "$_pr_dl" -eq 1 ]; then note "probe deadline"
+  else note "probe would-submit"; fi
+  exit 0
+fi
+waited=0
+while ! ready; do
+  if past_deadline; then note "deadline waited=$waited"; exit 0; fi
+  sleep 0.05 </dev/null || { note "sleep-failed waited=$waited"; exit 0; }
+  waited=$((waited + 1))
+done
+note "markers-ready waited=$waited"
+if [ -e "$M/init_mode_normal" ]; then note "skipped normal-mode"; exit 0; fi
+if ! check_settings; then note "skipped $SKIP"; exit 0; fi
+if past_deadline; then note "deadline before-submit"; exit 0; fi
+note "submit"
+# sh -c over eval: isolates submit from worker vars/functions and binds stdin to /dev/null.
+out=$(/bin/sh -c "$SUBMIT" 2>&1 </dev/null); rc=$?; line=${out%%"$NL"*}
+note "submit-result rc=$rc [$line]"
+if ! read_up; then note "hub-not-observed polls=0"; exit 0; fi
+OBS_S=$((T_S + 15)); OBS_MS=$T_MS; polls=0
+while :; do
+  if get memory "$FG" && [ "$GET_VAL" = "[memory] $FG = String: $HUB" ]; then note "hub-foreground polls=$polls"; exit 0; fi
+  if ! read_up || ge_time "$T_S" "$T_MS" "$OBS_S" "$OBS_MS" || [ "$polls" -ge 60 ]; then break; fi
+  sleep 0.25 </dev/null || break; polls=$((polls + 1))
+done
+note "hub-not-observed polls=$polls"

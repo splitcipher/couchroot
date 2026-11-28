@@ -1,0 +1,45 @@
+# QN90A pre-systemd saved-source worker. Fed to /bin/sh on standard input by
+# the AWK entry standing in for /opt/usr/apps/libave/libavePreload, which
+# Samsung's fb.sh starts as root before buxton2d, tv-viewer and app-boot-manager.
+#
+# The boot manager starts Live TV hidden only while the saved source is the
+# Hub's registered source slot; showing Live TV rewrites it. Restore it before
+# that decision. One bounded attempt and one record per boot; `probe` reads
+# and reports on standard output without writing anything.
+PATH=@PATH@; export PATH
+MODE=${1:-boot}
+L=@LOG@
+M=@MARKERS@
+SRC=db/boot/last_service
+OWN=db/was/isp_app_id
+umask 077
+if [ "$MODE" = boot ]; then
+  mkdir "$L" 2>/dev/null || exit 0
+  [ ! -L "$L" ] && [ -d "$L" ] || exit 0
+  # Standard input is this script: do not redirect it.
+  exec >"$L/log" 2>&1
+fi
+note() {
+  n=0; b=0; r=0
+  [ -e "$M/init_mode_normal" ] && n=1; [ -e "$M/init_mode_background" ] && b=1; [ -e "$M/vconf_ready" ] && r=1
+  read up _ <@UPTIME@
+  echo "$up $* normal=$n background=$b vconf_ready=$r"
+}
+get() { buxton2ctl get system "$1" 2>&1 </dev/null | head -n 1; }
+note "entered mode=$MODE uid=$(id -u)"
+i=0; while [ ! -e "$M/vconf_ready" ] && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done
+note "settings-ready waited=$i"
+owner=$(get $OWN); source=$(get $SRC)
+note "read owner=[$owner] source=[$source]"
+if [ "$owner" != "[system] $OWN = String: MiniHub001.Hub" ]; then note write-skipped not-owner
+elif [ "$source" != "[system] $SRC = String: vc-service" ] && [ "$source" != "[system] $SRC = String: tv-service" ]; then note write-skipped source-not-tv
+elif [ "$MODE" != boot ]; then note write-skipped probe
+else
+  out=$(buxton2ctl set-string system $SRC isp-service 2>&1 </dev/null); note "write rc=$? [$out]"
+  note "readback [$(get $SRC)]"
+fi
+i=0
+if [ "$MODE" = boot ]; then
+  while [ ! -e "$M/init_mode_normal" ] && [ ! -e "$M/init_mode_background" ] && [ $i -lt 1500 ]; do sleep 0.01; i=$((i+1)); done
+fi
+note "mode-observed waited=$i"

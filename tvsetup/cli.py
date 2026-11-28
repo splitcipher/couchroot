@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import json
+import math
 import errno
 import os
 from pathlib import Path
@@ -23,6 +24,7 @@ from .engine import Engine, pending, run_id
 from .nas import NAS
 from .operations import Driver
 from .hub_agent import HubAgentTransport
+from .ssh_transport import ENV as SSH_STATE_ENV, SshTransport
 from .planner import plan, order_actions, Action
 from .transport import Transport
 from .site import load_site, configured_profile, binding
@@ -261,15 +263,50 @@ def verification(profile_value, state, components=None):
         except (ValueError, TypeError):
             boot = {}
         results["startup"] = "autonomous startup not established"
+        if not isinstance(boot, dict):
+            boot = {}
+        def finite_number(value):
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                return False
+            try:
+                return math.isfinite(value)
+            except OverflowError:
+                return False
+        entered = boot.get("entered")
         if (
-            boot.get("boot") == state["boot"]
+            boot.get("schema") in (None, 1)
+            and boot.get("boot") == state["boot"]
             and boot.get("accepted") is True
             and boot.get("outcome") == "foreground-confirmed"
-            and 0 <= boot.get("entered", 1000) <= 120
+            and finite_number(entered) and 0 <= entered <= 120
         ):
             results["startup"] = (
                 "boot relay independently confirmed Hub on current boot"
             )
+        uptime, elapsed = boot.get("bootUptime"), boot.get("elapsed")
+        stable = boot.get("stable")
+        if (
+            boot.get("schema") == 2
+            and isinstance(state.get("boot"), str) and bool(state["boot"])
+            and boot.get("boot") == state["boot"]
+            and isinstance(boot.get("sendPossible"), bool)
+            and boot.get("outcome") == "framework-foreground-stable-physical-unknown"
+            and boot.get("foreground") == "MiniHub001.Hub"
+            and isinstance(stable, int) and not isinstance(stable, bool) and stable >= 2
+            and finite_number(uptime) and 0 <= uptime < 120
+            and finite_number(elapsed) and 0 <= elapsed and uptime + elapsed <= 121
+            and boot.get("physical_ready") == "unknown"
+        ):
+            if boot.get("sendPossible") is True:
+                results["startup"] = (
+                    "relay observed stable Hub framework foreground on current boot; "
+                    "launch delivery and physical presentation/input remain unknown"
+                )
+            else:
+                results["startup"] = (
+                    "stable Hub framework foreground observed on current boot; "
+                    "autonomous launch not established; physical presentation/input unknown"
+                )
     else:
         text = state["boot_status"]
         results["startup"] = "native splash/Hub startup not established"
@@ -518,7 +555,7 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         "Run destination/trust differs or predates site binding; recover using its original checkout and configuration"
                     )
                 choices = resolve(args.device, doc["choices"])
-                transport_kind = "agent" if args.agent else "sdb"
+                transport_kind = transport_name(args)
                 if doc.get("transport", "sdb") != transport_kind:
                     raise Refused(
                         "This run requires its original "
@@ -557,7 +594,7 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         if managed_update
                         else HubAgentTransport(p, folder / "evidence", args.agent)
                         if args.agent
-                        else Transport(p, folder / "evidence")
+                        else default_transport(p, folder / "evidence")
                     )
                 )
                 nas = NAS(folder, site.get("nas"))
@@ -685,7 +722,7 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
             tv = (
                 HubAgentTransport(p, folder / "evidence", args.agent)
                 if args.agent
-                else Transport(p, folder / "evidence")
+                else default_transport(p, folder / "evidence")
             )
             nas = NAS(folder, site.get("nas"))
             stack.callback(tv.close)
@@ -700,7 +737,13 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
             proposal = plan(
                 p, choices, state, read_json(STATE / (args.device + "-ledger.json"))
             )
-            if not ui_only and state.get("developer_host") != "127.0.0.1":
+            # Loopback exists so the SDB-acquired root worker can return after setup.
+            # The SSH service starts from its own boot hook and needs neither.
+            if (
+                not ui_only
+                and not isinstance(tv, SshTransport)
+                and state.get("developer_host") != "127.0.0.1"
+            ):
                 proposal.issues.append(
                     "Developer Mode host must be loopback; run repair-sdk-host before setup"
                 )
@@ -811,7 +854,7 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                 scope="ui" if ui_only else "launcher-web" if launcher_only else "setup",
             )
             engine.prepare(proposal, state)
-            engine.doc["transport"] = "agent" if args.agent else "sdb"
+            engine.doc["transport"] = transport_name(args)
             engine.save()
             proposal.actions = [
                 Action(**row["action"]) for row in engine.doc["actions"]
@@ -905,6 +948,19 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
             file=sys.stderr,
         )
         return 1
+
+
+def transport_name(args):
+    """Recorded in the journal so recovery cannot silently change channel."""
+    return "agent" if args.agent else "ssh" if os.environ.get(SSH_STATE_ENV) else "sdb"
+
+
+def default_transport(profile, evidence):
+    """Pinned root SSH when its state directory is configured, otherwise SDB."""
+    state = os.environ.get(SSH_STATE_ENV)
+    if state:
+        return SshTransport(profile, evidence, state)
+    return Transport(profile, evidence)
 
 
 def cli_overrides(args):

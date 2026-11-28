@@ -49,7 +49,7 @@ def main():
     os.environ["TV_SETUP_SUPERVISED_PGID"] = str(os.getpgrp())
     request, response = map(Path, sys.argv[1:])
     data = read_json(request)
-    from .transport import Transport
+    from .cli import default_transport as Transport
     from .nas import NAS
     from .cli import verification
 

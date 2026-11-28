@@ -92,7 +92,7 @@
     "shaders.js": "3a4c2617965b8504cf9f668c618a470130ea722c021f5df5e8fc11cff4815a3a"
   },
   "boot_artifacts": {
-    "Boot.dll": "8805dfafe290ca87222cc7a11584556a1038ca481c5a8121429320acd032fee9",
+    "Boot.dll": "d6bc43d6cf808810daac834ff00a835f1fe32bdbea38e9643579d73dd714e333",
     "Boot.deps.json": "71541834bd4f6db3293b805424fa091ac07fbd30d830408959e708db8a51fbbd",
     "Boot.runtimeconfig.json": "818abac6065c8b3de67cdb136773c1e584705913877ab1f9961d8def7fdbc16d"
   },
@@ -106,7 +106,7 @@
     "Bootstrap.runtimeconfig.json": "818abac6065c8b3de67cdb136773c1e584705913877ab1f9961d8def7fdbc16d"
   },
   "source_hashes": {
-    "boot": "4567115a7fb4ea47d733e3563fe7a06aa434e05059ef9cc15a3551e04feb8100",
+    "boot": "3e90945eb79758502cb10b7e1d8a57e93cbbd72e4cefb56c832eb56a00321e07",
     "service": "ee1092f78c9a854d9a25f910201f82adfd243393f72b01f2f96adba1c9c05816",
     "saver": "1a978ab85dfc8f2d61b1f382498c7472436d7dea678c858e52dadc41106baee3"
   }

@@ -25,6 +25,7 @@ jobs:
             sleep 1
           done
           docker exec -w /src couchroot-systemd-tests python3 -m unittest discover -s tests -p sdk_systemd_test.py
+          docker exec -w /src couchroot-systemd-tests python3 -m unittest discover -s tests -p qn90a_ssh_systemd_test.py
       - if: always()
         run: docker rm -f couchroot-systemd-tests
   offline:

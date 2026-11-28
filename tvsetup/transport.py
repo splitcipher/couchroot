@@ -271,6 +271,25 @@ def decode_rows(text):
     ]
 
 
+def native_startup_owner_probe():
+    """Keep property output on nonzero exit; only parsed properties prove state."""
+    return (
+        "out=$(systemctl show couchroot-native-hub-boot.service "
+        "-p LoadState -p ActiveState 2>/dev/null) || :\n"
+        "printf '%s\\n' \"$out\""
+    )
+
+
+def decode_native_startup_owner(text):
+    """Parse an exact two-property systemd probe; incomplete is unknown."""
+    lines = text.splitlines()
+    pairs = [line.split("=", 1) for line in lines if "=" in line]
+    values = dict(pairs)
+    if len(lines) != 2 or len(pairs) != 2 or set(values) != {"LoadState", "ActiveState"}:
+        return None
+    return values
+
+
 def paths(device):
     from .planner import hub_sources
 
@@ -295,6 +314,12 @@ def paths(device):
         "/opt/usr/home/owner/apps_rw/MiniTelemetry/data/preferences.json",
     ]
     if device == "qn90a":
+        # Signed relay and a custom native dispatcher share startup ownership.
+        files += [
+            "/opt/etc/parseinfo.sh",
+            "/opt/couchroot-signed-handoff/dispatch.sh",
+            "/opt/couchroot-signed-handoff/vendor-parseinfo.sh",
+        ]
         files += [
             f"/opt/usr/apps/MiniSave01/res/wgt/{name}"
             for name in (
@@ -555,6 +580,7 @@ class Transport:
         for name in ("packages", "apps", "dependencies", "home_operation"):
             queries[name] = table_query(name)
         if self.profile["id"] == "qn90a":
+            queries["native_startup_owner"] = native_startup_owner_probe()
             for name in ("key_filter", "task_filter", "managed_app", "catalog"):
                 queries[name] = table_query(name)
         optional = json.loads(
@@ -617,6 +643,9 @@ class Transport:
         state["agent_registration"]["package_installed"] = any(
             row[0] == "MiniRoot01" for row in state.get("packages", [])
         )
+        if self.profile["id"] == "qn90a":
+            # Treat unavailable/malformed service state as unknown, not absent.
+            state["native_startup_owner"] = decode_native_startup_owner(blocks["native_startup_owner"])
         for n, path in enumerate(snapshot_paths):
             value = blocks["file" + str(n)]
             state["files"][path] = None if value == "ABSENT" else value.split()[0]

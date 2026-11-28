@@ -28,6 +28,7 @@ KEY = "http://samsung.com/tv/metadata/D2TV"
 def material(manifest, profile):
     """Revalidate artifacts against signatures and the exact captured baseline."""
     from scripts.prepare_qn90a_d2tv_trial import (
+        bump,
         verify_base,
         verify_variant,
         transform_config,
@@ -44,10 +45,17 @@ def material(manifest, profile):
         if sha(Path(row["path"]).read_bytes()) != row["sha256"]:
             raise Refused("Prepared baseline changed: " + key)
     base_path = Path(manifest["baseline_wgt"]["path"])
+    base_version = manifest.get("baseline_version", "0.4.11")
     base, _ = verify_base(
-        base_path, profile, read_json(Path(manifest["baseline_snapshot"]["path"]))
+        base_path,
+        profile,
+        read_json(Path(manifest["baseline_snapshot"]["path"])),
+        base_version,
     )
-    result = {"base": {PREFIX + n: sha(b) for n, b in base.items()}}
+    result = {
+        "base": {PREFIX + n: sha(b) for n, b in base.items()},
+        "base_version": base_version,
+    }
     rows = manifest.get("artifacts", [])
     if len(rows) != 2 or {r.get("kind") for r in rows} != {"trial", "restore"}:
         raise Refused("Expected exactly trial and restoration packages")
@@ -56,7 +64,7 @@ def material(manifest, profile):
         path = Path(row["path"])
         if sha(path.read_bytes()) != row["sha256"]:
             raise Refused("Prepared signed package changed")
-        version = "0.4.12" if kind == "trial" else "0.4.13"
+        version = bump(base_version, 1 if kind == "trial" else 2)
         members = verify_variant(path, profile, base, version, kind == "trial")
         if members["config.xml"] != transform_config(
             base["config.xml"], version, kind == "trial"
@@ -216,7 +224,11 @@ def context(identity, site, prepared=None):
             "package",
             materials["base"],
             materials["trial"],
-            {"artifact": "hub", "package": "MiniHub001", "previous_version": "0.4.11"},
+            {
+                "artifact": "hub",
+                "package": "MiniHub001",
+                "previous_version": materials["base_version"],
+            },
         )
         from dataclasses import asdict
 
@@ -247,7 +259,7 @@ def main(argv=None):
             if (
                 len(rows) != 1
                 or not managed_package_ok(rows[0])
-                or rows[0][3] != "0.4.11"
+                or rows[0][3] != driver.materials["base_version"]
             ):
                 raise Refused("Hub baseline identity/version/protection differs")
             driver.verify_restored(state)
@@ -260,7 +272,7 @@ def main(argv=None):
                 {
                     "artifact": "hub",
                     "package": "MiniHub001",
-                    "previous_version": "0.4.11",
+                    "previous_version": driver.materials["base_version"],
                 },
             )
             if observed(action, state) != action.before:

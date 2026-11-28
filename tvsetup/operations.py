@@ -2,6 +2,7 @@
 
 import json
 import os
+import uuid
 from pathlib import Path
 import re
 import shlex
@@ -229,6 +230,26 @@ class Driver:
             self.prepare_control()
         return info
 
+    def install(self, path):
+        """One package submission: on the TV when the transport can, else the SDK."""
+        from .ssh_transport import SshTransport
+
+        if isinstance(self.tv, SshTransport):
+            return self.tv.install_local(path)
+        return run(
+            [
+                self.builder.cli,
+                "install",
+                "-s",
+                self.profile["host"] + ":26101",
+                "-n",
+                path.name,
+                "--",
+                path.parent,
+            ],
+            timeout=120,
+        )
+
     def prepare_control(self):
         if self.control:
             return
@@ -349,16 +370,20 @@ class Driver:
 
     def control_call(self, mode, key="", before="", after="", root=False):
         self.prepare_control()
+        # Unique per call: a helper left behind by an interrupted call must not
+        # block the reconcile or rollback that follows it.
         stage = (
             "/home/owner/share/tmp/sdk_tools/tv-setup-"
             + self.folder.name
+            + "-"
+            + uuid.uuid4().hex
             + "-control.dll"
         )
         self.tv.push(self.control, stage)
         args = [mode, self.profile["id"]] + (
             [key, str(before), str(after)] if mode != "reload" else []
         )
-        script = f"trap 'rm -f {stage}' EXIT\n" + hash_guard(
+        script = f"trap 'rm -f {stage}' EXIT HUP INT TERM\n" + hash_guard(
             stage, sha(self.control.read_bytes())
         )
         script += "/usr/bin/dotnet " + Q(stage) + " " + " ".join(map(Q, args)) + "\n"
@@ -459,19 +484,7 @@ class Driver:
                         after_files=action.after,
                     )
                 else:
-                    output = run(
-                        [
-                            self.builder.cli,
-                            "install",
-                            "-s",
-                            self.profile["host"] + ":26101",
-                            "-n",
-                            path.name,
-                            "--",
-                            path.parent,
-                        ],
-                        timeout=120,
-                    )
+                    output = self.install(path)
             except Refused as error:
                 (self.folder / (action.id + "-install.log")).write_text(
                     getattr(error, "output", str(error))
@@ -891,19 +904,7 @@ class Driver:
                     after_files=info["forward_recovery"]["files"],
                 )
             else:
-                output = run(
-                    [
-                        self.builder.cli,
-                        "install",
-                        "-s",
-                        self.profile["host"] + ":26101",
-                        "-n",
-                        path.name,
-                        "--",
-                        path.parent,
-                    ],
-                    timeout=120,
-                )
+                output = self.install(path)
         except Refused as error:
             (self.folder / (action.id + "-recovery-install.log")).write_text(
                 getattr(error, "output", str(error))

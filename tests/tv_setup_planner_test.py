@@ -5,15 +5,17 @@ import sqlite3
 import unittest
 from tvsetup.common import Refused, sha
 from tvsetup.config import profile as saved_profile, resolve
-from tvsetup.planner import (plan, hub_sources, HOME_DESIRED, AIRPLAY_RULES, BOOT_RULE,
+from tvsetup.planner import (plan, hub_sources, HOME_DESIRED, AIRPLAY_RULES, BOOT_RULE, WAKE_RULE,
                             CACHE_PATCHED,CACHE_TABLE,DIAGNOSTIC,SPLASH_NATIVE,SPLASH_RESOURCE,
                             RENDERER,EMPTY,HUB,source_revision,component_revision,artifact_group,MANAGED)
-from tvsetup.transport import CACHE,SAVER,STOCK,PREFS,TABLES,decode_rows,managed_guard
+from tvsetup.transport import CACHE,SAVER,STOCK,PREFS,TABLES,decode_rows,decode_native_startup_owner,managed_guard
 from tvsetup.operations import route_sql
 
-# Literal revisions recorded on main before the product-source moves.
+# Literal accepted-source fixtures. The boot revision intentionally changes for
+# the bounded 2310 handoff; other relocated components retain their old bytes.
+LEGACY_BOOT_SOURCE = '7be3e40794665fb0f332273de4d8c803629654f261f4a4da1589eca5d73c7ed9'
 FIXTURE_SOURCES = {
-    'boot': '7be3e40794665fb0f332273de4d8c803629654f261f4a4da1589eca5d73c7ed9',
+    'boot': '3e90945eb79758502cb10b7e1d8a57e93cbbd72e4cefb56c832eb56a00321e07',
     'service': '83f1f2be6e4a5c1fffe16d0db711c58df0d102537f1a3797b124e8da8fb0bf66',
     'helper': 'c4ffa367ed27d65ab674439998c29942132a24f0de7c06464b83c2bb4aa2db0e',
     'saver': '1a978ab85dfc8f2d61b1f382498c7472436d7dea678c858e52dadc41106baee3',
@@ -37,11 +39,13 @@ def accepted(device):
     state['files'][PREFS]=sha(json.dumps(state['preferences']).encode())
     if device=='qn90a':
         for id in ('MiniSave01','MiniHubBoot'):pkg(id)
-        state.update(key_filter=[HOME_DESIRED],managed_app=[[HUB,None,None],['MiniHubBoot.Start',None,None]],task_filter=AIRPLAY_RULES+[BOOT_RULE])
+        state.update(key_filter=[HOME_DESIRED],managed_app=[[HUB,None,None],['MiniHubBoot.Start',None,None]],task_filter=AIRPLAY_RULES+[BOOT_RULE,WAKE_RULE])
         from tvsetup.common import REPO
         state['files'].update({'/opt/usr/apps/MiniSave01/res/wgt/'+n:sha((REPO/'native/qn90a-screensaver/web'/n).read_bytes()) for n in ('index.html','saver.js','icon.png')})
         state['files'].update({'/opt/usr/apps/MiniSave01/res/wgt/'+n:h for n,h in p['saver_generated'].items()})
         state['files'].update({'/opt/usr/apps/MiniHubBoot/bin/'+n:h for n,h in p['boot_artifacts'].items()})
+        state['files']['/opt/etc/parseinfo.sh']=DIAGNOSTIC
+        state['native_startup_owner']={'LoadState':'not-found','ActiveState':'inactive'}
         root='/opt/usr/home/owner/apps_rw/MiniTelemetry/data'
     else:
         state['files'].update({CACHE:CACHE_PATCHED,CACHE+'.table':CACHE_TABLE,'/opt/etc/parseinfo.sh':DIAGNOSTIC,STOCK:RENDERER,
@@ -58,11 +62,11 @@ def accepted(device):
 
 
 class PlannerTests(unittest.TestCase):
-    def test_component_revisions_match_main_literals(self):
+    def test_component_revisions_match_accepted_literals(self):
         self.assertEqual({kind: component_revision(kind) for kind in FIXTURE_SOURCES}, FIXTURE_SOURCES)
         self.assertEqual(saved_profile('qn90a')['source_hashes']['saver'], FIXTURE_SOURCES['saver'])
 
-    def test_main_ledger_and_accepted_state_still_plan_as_already_correct(self):
+    def test_legacy_ledger_updates_boot_and_preserves_other_accepted_bytes(self):
         for device in ('qn90a', 's90d'):
             with self.subTest(device=device):
                 state = accepted(device)
@@ -74,15 +78,31 @@ class PlannerTests(unittest.TestCase):
                 state['files'].update(overrides)
                 ledger = dict(files=overrides, artifact_sources={path: FIXTURE_SOURCES[kind]
                               for path, kind in paths.items()})
+                for path, kind in paths.items():
+                    if kind == 'boot':
+                        ledger['artifact_sources'][path] = LEGACY_BOOT_SOURCE
                 result = plan(profile(device), resolve(device), state, ledger)
-                self.assertEqual(result.actions, [])
+                if device == 'qn90a':
+                    self.assertEqual([(a.component, a.kind) for a in result.actions], [('startup', 'package')])
+                    self.assertEqual(result.actions[0].options['artifact'], 'boot')
+                else:
+                    self.assertEqual(result.actions, [])
                 self.assertEqual(result.issues, [])
-                self.assertTrue(all(value == 'already correct' for value in result.states.values()))
+                self.assertTrue(all(value == 'already correct' for name, value in result.states.items()
+                                    if name != 'startup' or device != 'qn90a'))
 
     def test_accepted_both_are_idempotent(self):
         for d in ('qn90a','s90d'):
             p=plan(profile(d),resolve(d),accepted(d))
             self.assertEqual(p.actions,[]);self.assertEqual(p.issues,[])
+
+    def test_boot_rule_only_installation_gains_the_wake_rule(self):
+        state=accepted('qn90a');state['task_filter']=[r for r in state['task_filter'] if r!=WAKE_RULE]
+        p=plan(profile('qn90a'),resolve('qn90a',overrides={'components':['startup'],'exclude':[]}),state)
+        self.assertEqual(p.issues,[])
+        self.assertEqual([(a.kind,a.before,a.after) for a in p.actions],[('routes',[BOOT_RULE],sorted([BOOT_RULE,WAKE_RULE],key=str))])
+        state['task_filter'].append(['MiniHubBoot.Start','context:standby','enable','launch','package:MiniHubBoot.Start',None,None])
+        self.assertTrue(plan(profile('qn90a'),resolve('qn90a',overrides={'components':['startup'],'exclude':[]}),state).issues)
 
     def test_cli_precedence_and_preserve(self):
         pkg=next(iter(profile('qn90a')['cleanup']))
@@ -156,6 +176,59 @@ class PlannerTests(unittest.TestCase):
         with patch('tvsetup.planner.component_revision',side_effect=lambda kind:'changed' if kind=='boot' else real(kind)):
             p=plan(profile('qn90a'),resolve('qn90a'),accepted('qn90a'))
         self.assertTrue(any(a.kind=='package' and a.options['package']=='MiniHubBoot' for a in p.actions))
+
+    def test_startup_refuses_native_or_unknown_hook_without_touching_it(self):
+        for value in ('6118029d6aa01d6af309dc4d4aa8132694fb32228cf896bcf64799551836cda2', 'a'*64, None, 'SYMLINK', 'UNREADABLE'):
+            state=accepted('qn90a'); state['files']['/opt/etc/parseinfo.sh']=value
+            proposal=plan(profile('qn90a'),resolve('qn90a',overrides={'components':['startup']}),state)
+            self.assertEqual(proposal.states['startup'],'unsupported')
+            self.assertTrue(any('enrolled migration/recovery journal' in issue for issue in proposal.issues))
+            self.assertFalse(any(a.component=='startup' for a in proposal.actions))
+
+    def test_startup_refuses_active_or_unobservable_native_unit(self):
+        for owner in (None, {'LoadState':'loaded','ActiveState':'active'}, {'LoadState':'loaded','ActiveState':'inactive'}, {'LoadState':'not-found','ActiveState':'unknown'}):
+            state=accepted('qn90a');state['native_startup_owner']=owner
+            proposal=plan(profile('qn90a'),resolve('qn90a',overrides={'components':['startup']}),state)
+            self.assertEqual(proposal.states['startup'],'unsupported')
+            self.assertFalse(any(a.component=='startup' for a in proposal.actions))
+
+    def test_unknown_startup_owner_does_not_block_unselected_components(self):
+        state=accepted('qn90a');state['files']['/opt/etc/parseinfo.sh']='a'*64;state['native_startup_owner']=None
+        proposal=plan(profile('qn90a'),resolve('qn90a',overrides={'components':['home']}),state)
+        self.assertFalse(any(issue.startswith('startup:') for issue in proposal.issues))
+
+    def test_known_clean_hook_allows_signed_startup_planning(self):
+        state=accepted('qn90a'); state['packages']=[x for x in state['packages'] if x[0]!='MiniHubBoot']
+        for name in profile('qn90a')['boot_artifacts']: state['files']['/opt/usr/apps/MiniHubBoot/bin/'+name]=None
+        proposal=plan(profile('qn90a'),resolve('qn90a',overrides={'components':['startup']}),state)
+        self.assertFalse(proposal.issues)
+        self.assertTrue(any(a.component=='startup' and a.kind=='package' for a in proposal.actions))
+
+    def test_reviewed_dispatcher_requires_each_exact_payload_and_no_native_owner(self):
+        from tvsetup.qn90a_dispatch import render_hook, render_dispatch, VENDOR_SHA256
+        reviewed={'/opt/etc/parseinfo.sh':sha(render_hook().encode()),
+                  '/opt/couchroot-signed-handoff/dispatch.sh':sha(render_dispatch().encode()),
+                  '/opt/couchroot-signed-handoff/vendor-parseinfo.sh':VENDOR_SHA256}
+        state=accepted('qn90a');state['files'].update(reviewed)
+        state['packages']=[x for x in state['packages'] if x[0]!='MiniHubBoot']
+        for name in profile('qn90a')['boot_artifacts']: state['files']['/opt/usr/apps/MiniHubBoot/bin/'+name]=None
+        choices=resolve('qn90a',overrides={'components':['startup']})
+        proposal=plan(profile('qn90a'),choices,state)
+        self.assertFalse(proposal.issues)
+        self.assertTrue(any(a.kind=='package' and a.options.get('package')=='MiniHubBoot' for a in proposal.actions))
+        for path in reviewed:
+            for value in (None,'UNREADABLE','SYMLINK','a'*64):
+                damaged=copy.deepcopy(state);damaged['files'][path]=value
+                result=plan(profile('qn90a'),choices,damaged)
+                self.assertEqual(result.states['startup'],'unsupported', (path,value))
+                self.assertFalse(any(a.component=='startup' for a in result.actions))
+        state['native_startup_owner']={'LoadState':'loaded','ActiveState':'inactive'}
+        self.assertEqual(plan(profile('qn90a'),choices,state).states['startup'],'unsupported')
+
+    def test_native_owner_probe_requires_exact_properties(self):
+        self.assertEqual(decode_native_startup_owner('LoadState=not-found\nActiveState=inactive'), {'LoadState':'not-found','ActiveState':'inactive'})
+        for text in ('', 'UNKNOWN', 'LoadState=not-found', 'LoadState=not-found\nActiveState=inactive\nextra', 'LoadState=not-found\nLoadState=not-found'):
+            self.assertIsNone(decode_native_startup_owner(text))
 
     def test_hex_rows_and_nulls(self):
         self.assertEqual(decode_rows('610A627C|-|\n'),[['a\nb|',None,'']])

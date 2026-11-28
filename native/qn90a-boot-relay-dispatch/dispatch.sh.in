@@ -1,0 +1,40 @@
+#!/bin/sh
+# One systemd oneshot, one launch submission, no ownership of the relay claim.
+PATH=/usr/bin:/bin
+export PATH
+identity=@IDENTITY@
+bootfile=@BOOT@
+uptimefile=@UPTIME@
+session=@SESSION@
+logdir=@LOGDIR@
+umask 077
+mkdir "$logdir" 2>/dev/null || exit 1
+[ ! -L "$logdir" ] && [ -d "$logdir" ] || exit 1
+exec > "$logdir/dispatch.log" 2>&1
+log() { printf 'dispatch boot=%s uptime=%s event=%s\n' "$boot" "$(cut -d ' ' -f1 "$uptimefile" 2>/dev/null)" "$*"; }
+boot=$(cat "$bootfile" 2>/dev/null) || exit 1
+printf '%s\n' "$boot" | awk 'BEGIN {FS="-"} NF==5 && length($1)==8 && length($2)==4 && length($3)==4 && length($4)==4 && length($5)==12 && $0 !~ /[^0-9a-fA-F-]/ {ok=1} END {exit !ok}' || exit 1
+[ "$(uname -m)" = armv7l ] || { log architecture-refused; exit 1; }
+awk 'BEGIN {m=0;v=0} /^Model=/ {m++; if($0 != "Model=T-NKM2AKUC;") bad=1} /^Version=/ {v++; if($0 != "Version=T-NKM2AKUC-2310.0;") bad=1} END {exit !(m==1 && v==1 && !bad)}' "$identity" || { log identity-refused; exit 1; }
+log entered
+while :; do
+  awk 'NR==1 {if ($1 !~ /^[0-9]+([.][0-9]+)?$/ || $1>=110) exit 1; found=1} END {if (!found) exit 1}' "$uptimefile" || { log deadline; exit 1; }
+  if [ -d "$session" ]; then
+    rc=0
+    result=$(app_launcher -r MiniHubBoot.Start 2>&1) || rc=$?
+    case "$rc:$result" in
+      '0:result: not running'|'1:result: not running'|'0:Failed to get filter count
+result: not running'|'1:Failed to get filter count
+result: not running')
+        # Recheck after the potentially slow query before making the only submission.
+        awk 'NR==1 {if ($1 !~ /^[0-9]+([.][0-9]+)?$/ || $1>=110) exit 1; found=1} END {if (!found) exit 1}' "$uptimefile" || { log deadline; exit 1; }
+        log submit
+        rc=0; app_launcher -s MiniHubBoot.Start || rc=$?
+        log "submit-result=$rc uncertain-after-submission"
+        exit "$rc";;
+      '0:result: running') log already-running; exit 0;;
+      *) log "probe-result=$rc";;
+    esac
+  fi
+  sleep 1
+done

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "dependencies": {
+    ".NETCoreApp,Version=v3.1": {
+      "Microsoft.DevTunnels.Ssh": {
+        "type": "Direct",
+        "requested": "[3.12.42, )",
+        "resolved": "3.12.42",
+        "contentHash": "ronW7CALKMWoJVgCiE5tF+u6zVE1SWQFZUblO02r3iIu3//97wtSy+HWRuJWMLuS7iJ1TlqDE0lmYYW+VkpOHw=="
+      },
+      "Microsoft.DevTunnels.Ssh.Keys": {
+        "type": "Direct",
+        "requested": "[3.12.42, )",
+        "resolved": "3.12.42",
+        "contentHash": "fYfft8bfWs6RfyhGuPcAJdvnklurLjtzjXnMRK0nPNcNfChR4SkdYyrLCFgES6Mm+BZM98mcKcplCSSEd5Ghhw==",
+        "dependencies": {
+          "Microsoft.DevTunnels.Ssh": "3.12.42"
+        }
+      },
+      "Microsoft.DevTunnels.Ssh.Tcp": {
+        "type": "Direct",
+        "requested": "[3.12.42, )",
+        "resolved": "3.12.42",
+        "contentHash": "CGYj/CIV+79ssbWEJRFVruyBIBOYpwRczej1Ag2PuIgNpWhxFIgjzO9e1oG0aeQfSSt+Y4AkQy+SbEcyt/kAvg==",
+        "dependencies": {
+          "Microsoft.DevTunnels.Ssh": "3.12.42"
+        }
+      }
+    }
+  }
+}

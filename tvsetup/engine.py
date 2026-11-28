@@ -8,8 +8,25 @@ from pathlib import Path
 import uuid
 from datetime import datetime, timezone
 from .common import Refused, atomic_json, atomic_remove, read_json, safe_id
-from .planner import Action, source_revision, artifact_group, component_revision
+from .planner import (
+    Action,
+    artifact_group,
+    component_revision,
+    qn90a_startup_owner_issue,
+    source_revision,
+)
 from .operations import observed
+
+def signed_relay_startup_action(device, action):
+    """Protect only signed QN90A relay deployment, never native recovery."""
+    if device != "qn90a" or action.component != "startup":
+        return False
+    return (
+        action.kind == "package" and action.options.get("package") == "MiniHubBoot"
+    ) or (
+        action.kind == "routes" and action.options.get("scope") == "MiniHubBoot.Start"
+    )
+
 
 TERMINAL = {
     "complete",
@@ -188,6 +205,12 @@ class Engine:
                 "This run cannot resume apply; continue rollback or start a new run"
             )
 
+    def guard_startup_owner(self, action, state):
+        if signed_relay_startup_action(self.device, action):
+            issue = qn90a_startup_owner_issue(state)
+            if issue:
+                raise Refused(issue)
+
     def apply(self):
         # This capability is deliberately process-local: a later rollback cannot
         # reinterpret arbitrary drift as damage caused by this install attempt.
@@ -202,6 +225,7 @@ class Engine:
                 a = Action(**row["action"])
                 if row["phase"] == "applied":
                     current = self.driver.snapshot()
+                    self.guard_startup_owner(a, current)
                     if self.value(a, current) != a.after:
                         raise Refused("Previously applied action drifted: " + a.id)
                     if a.kind == "package":
@@ -212,6 +236,7 @@ class Engine:
                 if row["phase"] not in ("prepared", "backed-up"):
                     raise Refused("Reconcile incomplete action first: " + a.id)
                 before = self.driver.snapshot()
+                self.guard_startup_owner(a, before)
                 if self.value(a, before) != a.before:
                     raise Refused("Concurrent change before " + a.id)
                 row["before_state"] = before
@@ -226,6 +251,12 @@ class Engine:
                     )
                     row["phase"] = "backed-up"
                     self.save()
+                if signed_relay_startup_action(self.device, a):
+                    fresh = self.driver.snapshot()
+                    self.guard_startup_owner(a, fresh)
+                    if self.value(a, fresh) != a.before:
+                        raise Refused("Concurrent change before " + a.id)
+                    before = fresh
                 row["phase"] = "applying"
                 self.save()  # durable intent before submitting any uncertain mutation
                 if a.kind == "nas":

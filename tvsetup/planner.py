@@ -47,6 +47,17 @@ BOOT_RULE = [
     None,
     None,
 ]
+# The firmware's own "standby ended" context event: a same-boot wake starts
+# no new boot, so the welcome-process rule above never fires for it.
+WAKE_RULE = [
+    "MiniHubBoot.Start",
+    "context:standby",
+    "disable",
+    "launch",
+    "package:MiniHubBoot.Start",
+    None,
+    None,
+]
 AIRPLAY_RULES = [
     [
         HUB,
@@ -351,6 +362,35 @@ def cleanup_eligibility(profile, state, pkg):
     return "drifted", None
 
 
+def qn90a_startup_owner_issue(state):
+    """Accept only a known vendor baseline or the complete reviewed signed dispatcher."""
+    files = state.get("files", {})
+    owner = state.get("native_startup_owner")
+    if owner != {"LoadState": "not-found", "ActiveState": "inactive"}:
+        return ("Startup ownership is unknown or conflicts with a native/custom hook: "
+                "the native startup unit is present or unobservable. "
+                "Inspect the exact hook and its enrolled migration/recovery journal; "
+                "do not replace or delete it automatically.")
+    hook = files.get("/opt/etc/parseinfo.sh")
+    if hook == DIAGNOSTIC:
+        return None
+    try:
+        from .qn90a_dispatch import VENDOR_SHA256, render_dispatch, render_hook
+        reviewed = {
+            "/opt/etc/parseinfo.sh": sha(render_hook().encode("utf-8")),
+            "/opt/couchroot-signed-handoff/dispatch.sh": sha(render_dispatch().encode("utf-8")),
+            "/opt/couchroot-signed-handoff/vendor-parseinfo.sh": VENDOR_SHA256,
+        }
+        if all(files.get(path) == expected for path, expected in reviewed.items()):
+            return None
+    except (OSError, ValueError):
+        pass
+    return ("Startup ownership is unknown or conflicts with a native/custom hook: "
+            "the hook or signed dispatcher dependencies differ from reviewed bytes. "
+            "Inspect the exact hook and its enrolled migration/recovery journal; "
+            "do not replace or delete it automatically.")
+
+
 def plan(profile, choices, state, ledger=None):
     device = profile["id"]
     want = selected(choices)
@@ -467,34 +507,41 @@ def plan(profile, choices, state, ledger=None):
                     scope=HUB,
                 )
         if "startup" in want:
-            package(
-                "startup",
-                "boot",
-                "MiniHubBoot",
-                {
-                    "/opt/usr/apps/MiniHubBoot/bin/" + n: h
-                    for n, h in {
-                        n: compiled("boot", h)
-                        for n, h in profile["boot_artifacts"].items()
-                    }.items()
-                },
-            )
-            for table, expected in [
-                ("managed_app", [["MiniHubBoot.Start", None, None]]),
-                ("task_filter", [BOOT_RULE]),
-            ]:
-                current = [r for r in state[table] if r[0] == "MiniHubBoot.Start"]
-                if current not in ([], expected):
-                    p.unsupported("startup", "Unknown boot relay rows")
-                else:
-                    p.add(
-                        "startup",
-                        "routes",
-                        current,
-                        expected,
-                        table=table,
-                        scope="MiniHubBoot.Start",
+            owner_issue = qn90a_startup_owner_issue(state)
+            if owner_issue:
+                p.unsupported("startup", owner_issue)
+            else:
+                package(
+                    "startup",
+                    "boot",
+                    "MiniHubBoot",
+                    {
+                        "/opt/usr/apps/MiniHubBoot/bin/" + n: h
+                        for n, h in {
+                            n: compiled("boot", h)
+                            for n, h in profile["boot_artifacts"].items()
+                        }.items()
+                    },
+                )
+                for table, expected in [
+                    ("managed_app", [["MiniHubBoot.Start", None, None]]),
+                    ("task_filter", sorted([BOOT_RULE, WAKE_RULE], key=str)),
+                ]:
+                    current = sorted(
+                        (r for r in state[table] if r[0] == "MiniHubBoot.Start"), key=str
                     )
+                    # The boot rule alone is the previously reviewed installation.
+                    if current not in ([], [BOOT_RULE], expected):
+                        p.unsupported("startup", "Unknown boot relay rows")
+                    else:
+                        p.add(
+                            "startup",
+                            "routes",
+                            current,
+                            expected,
+                            table=table,
+                            scope="MiniHubBoot.Start",
+                        )
     else:
         # These native protections are checked even with custom artifact paths/settings.
         integration = set(want) & {"screensaver", "splash", "startup"}
