@@ -187,7 +187,8 @@ class SshTransport(Transport):
         )
         for line in out.splitlines():
             if "value =" in line:
-                return line.split("value =", 1)[1].strip()
+                value = line.split("value =", 1)[1].strip()
+                return re.sub(r"(?:^|\s+)\([^()]*\)$", "", value).strip()
         return ""
 
     def root(self, script, namespace=False, cleanup_index=None, *, json_reads=False):

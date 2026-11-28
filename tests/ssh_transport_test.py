@@ -157,7 +157,7 @@ class SshTransportTest(unittest.TestCase):
         sr.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >"$FAKE_DIR/sr.args"\n')
         sr.chmod(0o755)
         vc = self.dir / 'bin' / 'vconftool'
-        vc.write_text('#!/bin/sh\necho "memory/appfw/current_fullscreen_appid, value = MiniHub001.Hub"\n')
+        vc.write_text('#!/bin/sh\necho "memory/appfw/current_fullscreen_appid, value = MiniHub001.Hub (String)"\n')
         vc.chmod(0o755)
         tv = self.open()
         tv.launch_hub()
@@ -165,6 +165,8 @@ class SshTransportTest(unittest.TestCase):
         self.assertIn('-p User=5001', args)
         self.assertIn('/usr/bin/app_launcher -s MiniHub001.Hub', args)
         self.assertEqual(tv.foreground_app(timeout=5), 'MiniHub001.Hub')
+        vc.write_text('#!/bin/sh\necho "memory/appfw/current_fullscreen_appid, value =  (String)"\n')
+        self.assertEqual(tv.foreground_app(timeout=5), '')
         tv.profile = {**PROFILE, 'id': 's90d'}
         with self.assertRaisesRegex(Refused, 'QN90A-only'):
             tv.launch_hub()
