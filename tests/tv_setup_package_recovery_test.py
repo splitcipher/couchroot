@@ -421,6 +421,181 @@ class PackageRecoveryTests(unittest.TestCase):
             tv.sdk.assert_called_once_with("runtime guard")
             install.assert_called_once()
 
+    def _hub_runtime_only_setup(self, name):
+        folder = self.base / name
+        old = self.base / (name + "-old.wgt")
+        new = self.base / (name + "-new.wgt")
+        cfg = b'<widget xmlns="http://www.w3.org/ns/widgets" version="%b"/>'
+        prior = {
+            "config.xml": cfg % b"0.5.3",
+            "author-signature.xml": b"old-auth",
+            "signature1.xml": b"old-dist",
+            "index.html": b"old-html",
+            "hub.js": b"old-js",
+        }
+        desired = {
+            "config.xml": cfg % b"0.5.4",
+            "author-signature.xml": b"new-auth",
+            "signature1.xml": b"new-dist",
+            "index.html": b"new-html",
+            "hub.js": b"new-js",
+        }
+        archive(old, prior)
+        archive(new, desired)
+        pfx = "/opt/usr/apps/MiniHub001/res/wgt/"
+        before = {pfx + n: sha(prior[n]) for n in ("index.html", "hub.js")}
+        after = {pfx + n: sha(desired[n]) for n in ("index.html", "hub.js")}
+        action = Action(
+            "001-hub", "hub", "package", before, after,
+            dict(package="MiniHub001", artifact="hub", previous_version="0.5.3"),
+        )
+
+        def make_state(members, version, extra_files=None):
+            files = {
+                pfx + n: sha(members[n])
+                for n in ("config.xml", "index.html", "hub.js")
+            }
+            files["/opt/etc/parseinfo.sh"] = sha(b"vendor")
+            if extra_files:
+                files.update(extra_files)
+            return dict(
+                files=files,
+                packages=[["MiniHub001", "MiniHub001.Hub", "wgt", version, "true", "false", "false", "false"]],
+                key_filter=[], task_filter=[], managed_app=[], developer_host="127.0.0.1", boot="b1",
+            )
+
+        driver = Driver(None, {"id": "qn90a", "host": "192.0.2.11", "signing_profile": "fixture"}, {}, folder)
+        driver.ensure_installer_idle = Mock()
+        driver.backup = lambda a, i, s: i
+        driver.prepare = lambda a: dict(
+            artifact=str(new), sha256=sha(new.read_bytes()),
+            recovery_package=str(old), recovery_sha256=sha(old.read_bytes()),
+        )
+
+        def sign_wgt(argv):
+            stage = Path(argv[-1])
+            members = {p.name: p.read_bytes() for p in stage.iterdir() if p.is_file()}
+            members["author-signature.xml"] = b"rec-auth"
+            members["signature1.xml"] = b"rec-dist"
+            archive(stage / "MinimalHub.wgt", members)
+
+        driver.builder.command = sign_wgt
+        return folder, action, prior, desired, make_state, driver
+
+    def test_runtime_only_rollback_and_reconcile_verify_forward_recovery_registration(self):
+        folder, action, prior, desired, make_state, driver = self._hub_runtime_only_setup("hub-rb")
+        state = make_state(desired, "0.5.4")
+        driver.snapshot = lambda: copy.deepcopy(state)
+        installs = 0
+
+        def fake_reinstall(a, info):
+            nonlocal installs
+            installs += 1
+            # Restores runtime files matching action.before/target, but leaves wrong version 0.5.4!
+            pfx = "/opt/usr/apps/MiniHub001/res/wgt/"
+            state["files"][pfx + "index.html"] = sha(prior["index.html"])
+            state["files"][pfx + "hub.js"] = sha(prior["hub.js"])
+
+        driver.reinstall_recovery = fake_reinstall
+        engine = Engine(driver, folder, "qn90a", {})
+        engine.prepare(Plan("qn90a", actions=[action]), make_state(prior, "0.5.3"))
+        engine.doc["phase"] = "applied"
+        engine.doc["actions"][0]["phase"] = "applied"
+        engine.save()
+
+        # 1. Normal rollback must still call verify_recovery even though target == a.before.
+        with self.assertRaisesRegex(Refused, "Recovery registration mismatch"):
+            engine.rollback()
+        self.assertEqual(installs, 1)
+
+        # 2. Lost-reply / resumed rollback reconcile must also verify_recovery, not skip it!
+        resumed = Engine(driver, folder, "qn90a", {})
+        resumed.load()
+        with self.assertRaisesRegex(Refused, "Recovery registration mismatch"):
+            resumed.rollback()
+        self.assertEqual(installs, 1)
+
+        # Once registration actually shows forward-recovery version 0.5.5, reconcile succeeds.
+        state["packages"][0][3] = "0.5.5"
+        resumed2 = Engine(driver, folder, "qn90a", {})
+        resumed2.load()
+        self.assertEqual(resumed2.rollback(), [])
+        self.assertEqual(installs, 1)
+
+    def test_failed_install_state_allows_own_config_xml_change_but_blocks_unrelated_files(self):
+        folder, action, prior, desired, make_state, driver = self._hub_runtime_only_setup("hub-partial")
+        before_state = make_state(prior, "0.5.3")
+        # Partial install wrote new config.xml (version 0.5.4) and partial index.html, then failed.
+        pfx = "/opt/usr/apps/MiniHub001/res/wgt/"
+        partial_state = make_state(prior, "0.5.4", {
+            pfx + "config.xml": sha(desired["config.xml"]),
+            pfx + "index.html": sha(b"partial-bytes"),
+        })
+        current = copy.deepcopy(before_state)
+        driver.snapshot = lambda: copy.deepcopy(current)
+
+        def fail_execute(a, info, s):
+            driver.install_attempt = a.id
+            current.clear()
+            current.update(copy.deepcopy(partial_state))
+            raise Refused("pkgcmd failed mid-install")
+
+        installs = 0
+
+        def fake_reinstall(a, info):
+            nonlocal installs
+            installs += 1
+            rec = info["forward_recovery"]
+            current["files"][pfx + "index.html"] = sha(prior["index.html"])
+            current["files"][pfx + "hub.js"] = sha(prior["hub.js"])
+            current["files"][pfx + "config.xml"] = sha(b"recovery-config")
+            current["packages"][0][3] = rec["version"]
+
+        driver.execute = fail_execute
+        driver.reinstall_recovery = fake_reinstall
+        engine = Engine(driver, folder, "qn90a", {})
+        engine.prepare(Plan("qn90a", actions=[action]), before_state)
+
+        with self.assertRaisesRegex(Refused, "recovery was restored and verified"):
+            engine.apply_with_recovery()
+        self.assertEqual(installs, 1)
+        self.assertEqual(read_json(folder / "journal.json")["phase"], "rolled-back")
+
+        # Unrelated file change outside MiniHub001's own config.xml is still refused.
+        info = engine.doc["actions"][0]["info"]
+        drifted = copy.deepcopy(partial_state)
+        drifted["files"]["/opt/etc/parseinfo.sh"] = sha(b"tampered")
+        with self.assertRaisesRegex(Refused, "Unrelated files changed"):
+            driver.failed_install_state(action, info, before_state, drifted)
+
+        # Unsafe sentinels or missing key on own config.xml are refused; None (deleted) is accepted.
+        for bad in ("SYMLINK", "UNREADABLE"):
+            unsafe_cfg = copy.deepcopy(partial_state)
+            unsafe_cfg["files"][pfx + "config.xml"] = bad
+            with self.assertRaisesRegex(Refused, "unsafe or incomplete"):
+                driver.failed_install_state(action, info, before_state, unsafe_cfg)
+        missing_cfg = copy.deepcopy(partial_state)
+        del missing_cfg["files"][pfx + "config.xml"]
+        with self.assertRaisesRegex(Refused, "unsafe or incomplete"):
+            driver.failed_install_state(action, info, before_state, missing_cfg)
+        deleted_cfg = copy.deepcopy(partial_state)
+        deleted_cfg["files"][pfx + "config.xml"] = None
+        self.assertIsNone(driver.failed_install_state(action, info, before_state, deleted_cfg)["config"])
+
+        # Another package's config.xml changing is still refused as unrelated.
+        other_cfg = "/opt/usr/apps/MiniSave01/res/wgt/config.xml"
+        b_other = copy.deepcopy(before_state); b_other["files"][other_cfg] = sha(b"saver-cfg")
+        p_other = copy.deepcopy(partial_state); p_other["files"][other_cfg] = sha(b"saver-changed")
+        with self.assertRaisesRegex(Refused, "Unrelated files changed"):
+            driver.failed_install_state(action, info, b_other, p_other)
+
+        # Config.xml changing while preparing recovery is detected via returned dict.
+        first_obs = driver.failed_install_state(action, info, before_state, partial_state)
+        changed_cfg = copy.deepcopy(partial_state)
+        changed_cfg["files"][pfx + "config.xml"] = sha(b"drifted-mid-signing")
+        second_obs = driver.failed_install_state(action, info, before_state, changed_cfg)
+        self.assertNotEqual(first_obs, second_obs)
+
 
 if __name__ == "__main__":
     unittest.main()

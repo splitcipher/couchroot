@@ -603,7 +603,9 @@ class Driver:
 
     def rollback(self, action, info, state):
         current = observed(action, state)
-        if current == action.before:
+        if current == action.before and not (
+            action.kind == "package" and info.get("failed_install")
+        ):
             # An inverse may have restored bytes/rows before losing the reload reply.
             if action.kind == "routes":
                 self.control_call("reload", root=True)
@@ -723,8 +725,19 @@ class Driver:
             )
         ):
             raise Refused("Failed install readback is unsafe or incomplete")
+        own_manifest = f"/opt/usr/apps/{package}/res/wgt/config.xml"
         for path, digest in before["files"].items():
-            if path not in action.after and state["files"].get(path) != digest:
+            if path in action.after:
+                continue
+            current_digest = state["files"].get(path)
+            if path == own_manifest:
+                if path not in state["files"] or (
+                    current_digest is not None
+                    and not re.fullmatch(r"[a-f0-9]{64}", str(current_digest))
+                ):
+                    raise Refused("Failed install readback is unsafe or incomplete")
+                continue
+            if current_digest != digest:
                 raise Refused("Unrelated files changed during failed install")
         for key in (
             "key_filter",
@@ -741,7 +754,10 @@ class Driver:
             raise Refused(
                 "Unrelated package registration changed during failed install"
             )
-        return dict(files=files, version=rows[0][3])
+        observed_state = dict(files=files, version=rows[0][3])
+        if own_manifest in before["files"] and own_manifest not in action.after:
+            observed_state["config"] = state["files"].get(own_manifest)
+        return observed_state
 
     def recovery_members(self, action, info):
         """Derive the only permitted recovery content from retained signed inputs."""

@@ -354,11 +354,35 @@ class Engine:
                     row["phase"] = "manual-recovery"
                     self.save()
                     continue
+                pkg_manifest_or_reg_changed = False
+                if (
+                    a.kind == "package"
+                    and a.before is not None
+                    and failed_attempt == a.id
+                    and row["phase"] == "uncertain"
+                    and row.get("before_state")
+                ):
+                    pkg = a.options["package"]
+                    own_cfg = f"/opt/usr/apps/{pkg}/res/wgt/config.xml"
+                    before_st = row["before_state"]
+                    pkg_manifest_or_reg_changed = (
+                        [r for r in state["packages"] if r[0] == pkg]
+                        != [r for r in before_st["packages"] if r[0] == pkg]
+                        or (
+                            own_cfg in before_st.get("files", {})
+                            and state.get("files", {}).get(own_cfg)
+                            != before_st["files"][own_cfg]
+                        )
+                    )
                 if (
                     a.kind == "package"
                     and a.before is not None
                     and row["info"].get("recovery_package")
-                    and self.value(a, state) != a.before
+                    and (
+                        self.value(a, state) != a.before
+                        or row["info"].get("forward_recovery")
+                        or pkg_manifest_or_reg_changed
+                    )
                 ):
                     record = row["info"].get("forward_recovery")
                     if record:
@@ -418,7 +442,7 @@ class Engine:
                 after = self.driver.snapshot()
                 if self.value(a, after) != target:
                     raise Refused("Rollback readback failed: " + a.id)
-                if target != a.before:
+                if target != a.before or row["info"].get("forward_recovery"):
                     self.driver.verify_recovery(a, row["info"], after)
                 row["phase"] = "rolled-back"
                 self.save()
