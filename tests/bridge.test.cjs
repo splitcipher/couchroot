@@ -92,3 +92,12 @@ test('firmware internal visible helpers and duplicate Prime stub are not offered
  assert.equal(eligible({id:'NewStore01.Player',packageId:'NewStore01',show:true}),true);
  for(const uri of ['https://server/icon.png','//server/icon.png','data:image/svg+xml,test','javascript:alert(1)'])assert.equal(localIcon(uri),'');
 });
+test('installed version belongs to the current Hub and unavailable metadata stays unknown', () => {
+  const make = getAppInfo => create({ application: { getAppInfo } });
+  assert.equal(make(id => { assert.equal(id, null); return { id: 'MiniHub001.Hub', version: ' 1.2.3 ' }; }).installedVersion(), '1.2.3');
+  assert.equal(make(() => ({ id: 'other.App', version: '1.2.3' })).installedVersion(), null);
+  assert.equal(make(() => ({ id: 'MiniHub001.Hub', version: '' })).installedVersion(), null);
+  assert.equal(make(() => ({ id: 'MiniHub001.Hub', version: '1.2\n3' })).installedVersion(), null);
+  assert.equal(make(() => { throw new Error('denied'); }).installedVersion(), null);
+  assert.equal(create(undefined).installedVersion(), null);
+});

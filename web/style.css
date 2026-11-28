@@ -158,6 +158,7 @@ kbd { font: inherit; font-size: .88em; padding: .22em .6em; border: 1px solid #f
 .editor-panel, .settings-panel { height: 100%; display: flex; flex-direction: column; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; min-height: 7vh; margin-bottom: 2.4vh; }
 .page-heading h2 { font-size: 3.2vw; letter-spacing: -.04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.settings-version { min-width: 0; max-width: 45vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: 2vw; margin-right: auto; color: var(--muted); font-size: 1.15vw; font-size: clamp(13px, 1.15vw, 24px); }
 .page-count { flex-shrink: 0; margin-left: 2vw; color: var(--muted); font-size: 1.12vw; }
 .editor-body, .settings-columns { display: grid; grid-template-columns: 1.25fr 1fr; gap: 5vw; flex: 1; min-height: 0; }
 .editor-controls, .settings-controls { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; }

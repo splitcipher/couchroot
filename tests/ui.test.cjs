@@ -36,6 +36,18 @@ const ids=page=>page.locator('#favorites > button').evaluateAll(bs=>bs.map(b=>b.
 // browser.newPage() creates an isolated context, so independent cases can share
 // the browser and read-only server without sharing storage or in-page fixtures.
 describe('Hub browser behavior',{concurrency:4},()=>{
+test('Settings shows installed Hub version without adding a navigation stop',async()=>{
+ const p=await setup({installedVersion:'2.7.13'});await p.locator('#settings').click();
+ await p.waitForFunction(()=>document.getElementById('settings-version').textContent==='2.7.13');
+ assert.equal(await p.locator(':focus').getAttribute('id'),'setting-sound');
+ await key(p,'ArrowDown');assert.equal(await p.locator(':focus').getAttribute('id'),'setting-layout');
+ await p.close();
+ const unavailable=await setup({versionUnavailable:true});await unavailable.locator('#settings').click();
+ await unavailable.waitForTimeout(150);assert.equal(await unavailable.locator('#settings-version').textContent(),'Unavailable');
+ assert.equal(await unavailable.locator(':focus').getAttribute('id'),'setting-sound');await unavailable.close();
+ const preview=await setup();await preview.locator('#settings').click();
+ await preview.waitForFunction(()=>document.getElementById('settings-version').textContent==='Preview');await preview.close();
+});
 test('unified runtime enables the idle adapter only on QN90A',async()=>{
  const s=await setup();assert.equal(await s.evaluate(()=>typeof window.QN90AIdleState),'undefined');await s.close();
  const q=await setup({model:'QN85QN90AAFXZA'});

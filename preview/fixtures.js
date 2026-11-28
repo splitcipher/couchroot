@@ -49,6 +49,10 @@
         }
       },
       application: {
+        getAppInfo: function () {
+          if (options.versionUnavailable) { throw new Error('Application information unavailable'); }
+          return { id: 'MiniHub001.Hub', version: options.installedVersion || 'Preview' };
+        },
         getAppsInfo: function (ok, fail) {
           setTimeout(function () { window.discoveryFail ? fail({ name: 'SecurityError' }) : ok(window.testApps); }, options.discoveryDelay || 20);
         },

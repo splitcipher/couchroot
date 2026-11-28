@@ -525,6 +525,7 @@
     document.getElementById('start-value').textContent = startOnLast ? 'Last selected' : 'First favorite';
     document.getElementById('hold-value').textContent = holdToEdit ? 'On' : 'Off'; holdSetting.setAttribute('aria-pressed', String(holdToEdit));
     document.getElementById('settings-status').textContent = '';
+    document.getElementById('settings-version').textContent = bridge.installedVersion() || 'Unavailable';
     setNav(settingsRows, target || soundSetting);
     settingPreview((target || soundSetting).id);
   }
