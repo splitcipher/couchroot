@@ -7,12 +7,68 @@ import uuid
 from .common import REPO, Refused, atomic_json, read_json, run
 
 
-def observe(profile, evidence, nas, remaining):
+def reboot_verifiable_components(profile, components):
+    """Return the subset of selected components that have post-reboot checks."""
+    allowed = {"startup", "telemetry", "dashboard"}
+    if profile["id"] == "qn90a":
+        allowed.add("ad-markers")
+    if components is None:
+        return sorted(allowed - {"ad-markers"})
+    return [c for c in components if c in allowed]
+
+
+def filter_nas_verification(nas_result, components):
+    """Keep only NAS verification keys belonging to the selected components."""
+    if components is None:
+        return dict(nas_result)
+    chosen = set(components)
+    allowed = set()
+    if "telemetry" in chosen:
+        allowed.add("receiver")
+    if "dashboard" in chosen:
+        allowed.add("dashboard")
+    return {k: v for k, v in nas_result.items() if k in allowed}
+
+
+def required_verification_keys(profile, components, *, has_nas=False):
+    """Keys that observation must return for the selected reboot components."""
+    keys = {"scope"}
+    if components is None:
+        keys |= {"startup", "telemetry"}
+        if has_nas:
+            keys |= {"receiver", "dashboard"}
+        return keys
+    chosen = set(components)
+    if "startup" in chosen:
+        keys.add("startup")
+    if "telemetry" in chosen:
+        keys.add("telemetry")
+        if has_nas:
+            keys.add("receiver")
+    if "dashboard" in chosen and has_nas:
+        keys.add("dashboard")
+    if profile["id"] == "qn90a" and "ad-markers" in chosen:
+        keys.add("ad-markers")
+    return keys
+
+
+def observe(profile, evidence, nas, remaining, components=None):
     identifier = "observation-" + uuid.uuid4().hex
     request = evidence / (identifier + "-request.json")
     response = evidence / (identifier + "-response.json")
+    selected_components = list(components) if components is not None else None
+    need_nas = nas is not None and (
+        selected_components is None
+        or bool(set(selected_components) & {"telemetry", "dashboard"})
+    )
+    nas_settings = nas.settings if need_nas else None
     atomic_json(
-        request, dict(profile=profile, nas=nas.settings if nas is not None else None)
+        request,
+        dict(
+            profile=profile,
+            nas=nas_settings,
+            components=selected_components,
+        ),
     )
     try:
         run(
@@ -34,12 +90,17 @@ def observe(profile, evidence, nas, remaining):
     ):
         raise Refused("Reboot observation returned incomplete evidence")
     verification = result["verification"]
-    if not {"startup", "telemetry", "scope"} <= verification.keys() or any(
-        not isinstance(v, str) for v in verification.values()
-    ):
+    needed = required_verification_keys(
+        profile, selected_components, has_nas=nas_settings is not None
+    )
+    missing = sorted(needed - set(verification.keys()))
+    if missing:
         raise Refused(
-            "Reboot observation is missing required startup/telemetry evidence"
+            "Reboot observation is missing required verification evidence: "
+            + ", ".join(missing)
         )
+    if any(not isinstance(v, str) for v in verification.values()):
+        raise Refused("Reboot observation returned non-string verification values")
     return result
 
 
@@ -54,17 +115,17 @@ def main():
     from .cli import verification
 
     p = data["profile"]
+    components = data.get("components")
     with Transport(p, request.parent) as tv:
         state = tv.snapshot(privileged=True)
-    result = verification(p, state)
+    result = verification(p, state, components)
     if data["nas"] is not None:
-        result.update(
-            NAS(request.parent, data["nas"]).verify(
-                p["id"],
-                state["boot"],
-                (state.get("preferences") or {}).get("enabled", True),
-            )
+        nas_result = NAS(request.parent, data["nas"]).verify(
+            p["id"],
+            state["boot"],
+            (state.get("preferences") or {}).get("enabled", True),
         )
+        result.update(filter_nas_verification(nas_result, components))
     atomic_json(response, dict(boot=state["boot"], verification=result))
 
 

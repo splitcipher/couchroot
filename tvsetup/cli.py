@@ -28,7 +28,11 @@ from .ssh_transport import ENV as SSH_STATE_ENV, SshTransport
 from .planner import plan, order_actions, Action
 from .transport import Transport
 from .site import load_site, configured_profile, binding
-from .observation import observe
+from .observation import (
+    filter_nas_verification,
+    observe,
+    reboot_verifiable_components,
+)
 from .reboot import reboot_command
 
 
@@ -365,11 +369,45 @@ def verification(profile_value, state, components=None):
     return results
 
 
-def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
+OBSERVE_ATTEMPT_SECONDS = 45.0
+VERIFICATION_FAILURE_TERMS = (
+    "not established",
+    "not observed",
+    "not verified",
+    "unavailable",
+)
+
+
+def _failing_verification_items(observations):
+    return [
+        (key, value)
+        for key, value in observations.items()
+        if key != "scope"
+        and any(term in value for term in VERIFICATION_FAILURE_TERMS)
+    ]
+
+
+def reboot_verify(profile_value, tv, evidence, seconds, nas=None, components=None):
     if not 30 <= seconds <= 300:
         raise Refused("--wait-seconds must be 30..300")
+    selected_components = list(components) if components is not None else None
+    if selected_components is not None and not reboot_verifiable_components(
+        profile_value, selected_components
+    ):
+        allowed = "startup, telemetry, dashboard" + (
+            ", or ad-markers" if profile_value["id"] == "qn90a" else ""
+        )
+        raise Refused(
+            "Selected components have no post-reboot verification checks; select "
+            + allowed
+        )
     before = tv.snapshot(privileged=True)
-    record = dict(before_boot=before["boot"], phase="requesting", hub_launches=0)
+    record = dict(
+        before_boot=before["boot"],
+        phase="requesting",
+        hub_launches=0,
+        components=selected_components,
+    )
     path = evidence / "reboot-verification.json"
     atomic_json(path, record)
     # Submitted once. No postboot launcher, service start, key or settings operation.
@@ -386,28 +424,34 @@ def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
+        attempt_budget = min(remaining, OBSERVE_ATTEMPT_SECONDS)
         try:
-            result = observe(profile_value, evidence, nas, remaining)
+            result = (
+                observe(profile_value, evidence, nas, attempt_budget)
+                if selected_components is None
+                else observe(
+                    profile_value,
+                    evidence,
+                    nas,
+                    attempt_budget,
+                    components=selected_components,
+                )
+            )
             if time.monotonic() >= deadline:
                 break
             if result["boot"] == before["boot"]:
+                record["connection"] = "still on pre-reboot boot " + before["boot"]
+                atomic_json(path, record)
                 continue
             latest = result["verification"]
-            record.update(after_boot=result["boot"], observations=latest)
-            failed = any(
-                any(
-                    term in value
-                    for term in (
-                        "not established",
-                        "not observed",
-                        "not verified",
-                        "unavailable",
-                    )
-                )
-                for key, value in latest.items()
-                if key != "scope"
+            record.update(
+                after_boot=result["boot"],
+                observations=latest,
+                connection="connected",
             )
-            if not failed:
+            checked_keys = [k for k in latest if k != "scope"]
+            failed_items = _failing_verification_items(latest)
+            if checked_keys and not failed_items:
                 record["phase"] = "verified"
                 atomic_json(path, record)
                 return latest
@@ -416,7 +460,9 @@ def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
             record["connection"] = (
                 "observation timed out; diagnostic cleanup unconfirmed"
             )
-            break
+            atomic_json(path, record)
+            if time.monotonic() >= deadline:
+                break
         except KeyboardInterrupt:
             record["phase"] = "unverified"
             record["connection"] = (
@@ -429,9 +475,18 @@ def reboot_verify(profile_value, tv, evidence, seconds, nas=None):
             atomic_json(path, record)
     record["phase"] = "unverified"
     atomic_json(path, record)
+    if record.get("after_boot") and isinstance(record.get("observations"), dict):
+        failed_items = _failing_verification_items(record["observations"])
+        detail = (
+            "; ".join(f"{k}: {v}" for k, v in failed_items)
+            if failed_items
+            else "no selected component verification returned before deadline"
+        )
+    else:
+        detail = "new boot not observed (" + record.get("connection", "no response") + ")"
     raise Refused(
-        "Reboot startup not verified within deadline. No Hub launch was sent. Inspect "
-        + str(path)
+        f"Reboot verification not verified within deadline ({seconds}s): {detail}. "
+        "No Hub launch was sent. Inspect " + str(path)
     )
 
 
@@ -864,38 +919,34 @@ def main(argv=None, *, ui_only=False, launcher_only=False):
                         raise Refused(
                             "Reconcile partial runs before reboot verification"
                         )
-                    result = reboot_verify(p, tv, folder, args.wait_seconds, nas)
+                    result = reboot_verify(
+                        p,
+                        tv,
+                        folder,
+                        args.wait_seconds,
+                        nas,
+                        components=selected(choices),
+                    )
                 else:
                     result = verification(p, state, selected(choices))
                     if set(selected(choices)) & {"telemetry", "dashboard"}:
                         try:
+                            nas_ver = nas.verify(
+                                args.device,
+                                state["boot"],
+                                (state.get("preferences") or {}).get(
+                                    "enabled", True
+                                ),
+                            )
                             result.update(
-                                nas.verify(
-                                    args.device,
-                                    state["boot"],
-                                    (state.get("preferences") or {}).get(
-                                        "enabled", True
-                                    ),
-                                )
+                                filter_nas_verification(nas_ver, selected(choices))
                             )
                         except Exception:
                             result["receiver"] = (
                                 "receiver/dashboard verification unavailable"
                             )
                 summary(proposal, args.json, dict(verification=result))
-                failed = any(
-                    any(
-                        term in value
-                        for term in (
-                            "not established",
-                            "not observed",
-                            "not verified",
-                            "unavailable",
-                        )
-                    )
-                    for key, value in result.items()
-                    if key != "scope"
-                )
+                failed = bool(_failing_verification_items(result))
                 return 2 if proposal.actions or proposal.issues or failed else 0
             if args.command != "apply":
                 summary(proposal, args.json)
