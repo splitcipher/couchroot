@@ -25,14 +25,16 @@ Click inside it, then use arrows to navigate, Enter for OK, and Escape for Back.
 
 ## Scenarios
 
-The selector covers default Home, a full catalog, the compact layout with the
+The selector covers default Home, S90D HDMI console tiles, QN90A Home without
+HDMI tiles, a full catalog, the compact layout with the
 clock, empty Home, an unavailable app, Edit apps, move-or-remove, moving in the
 Home grid, undo removal, opening an app, hold-OK settings, the app picker,
 settings, reset confirmation, monitoring preferences,
 launch/discovery failures, unreadable saved shortcuts, and missing artwork.
 
 Scenario definitions live in `preview/scenarios.js`. `preview/fixtures.js`
-provides catalogs and simulated app discovery, launch, audio API, and private
+provides catalogs, HDMI input/console fixtures, and simulated app discovery,
+launch, audio API, and private
 filesystem access. UI tests use the same mock installer with a numbered catalog
 for stable assertions. Sound starts off in the workbench; enabling it can play
 the app's normal local Web Audio tones.
@@ -154,7 +156,9 @@ The [2026-09-22 hardware record](../lab/research/hub-hardware-validation-2026092
 UI deployment and native-key checks on both TVs, including remaining physical
 remote, playback and startup acceptance.
 
-HDMI is not exposed until source handoff is verified on each model. See the
+Connected HDMI console shortcuts (`web/inputs.js`, `web/console-art.js`) are
+gated on exact S90D runtime identity; QN90A omits them and stops input polling
+after the unsupported check. See the
 [HDMI investigation](../lab/research/hdmi-shortcuts.md) for evidence and the remaining checks.
 
 ## Source boundaries

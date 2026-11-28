@@ -21,7 +21,16 @@
   url.searchParams.delete('reset');
   history.replaceState(null, '', url);
   // The first saved shortcut stays on Home while its app leaves the simulated TV.
-  HubFixtures.install(Object.assign({ launchHandoff: true }, scenario, { apps: scenario.unavailable ? apps.slice(1) : apps }));
+  var inputFixture = typeof scenario.inputs === 'string' ? HubFixtures.inputs(scenario.inputs) : null;
+  HubFixtures.install(Object.assign(
+    { launchHandoff: true },
+    scenario,
+    {
+      apps: scenario.unavailable ? apps.slice(1) : apps,
+      inputs: inputFixture ? inputFixture.connected : (Array.isArray(scenario.inputs) ? scenario.inputs : []),
+      inputMetadata: inputFixture ? inputFixture.metadata : (Array.isArray(scenario.inputMetadata) ? scenario.inputMetadata : [])
+    }
+  ));
   window.addEventListener('hub-preview-launch', function (event) {
     if (parent !== window) parent.postMessage({ type: 'hub-preview-launch', id: event.detail, failed: window.launchFail }, location.origin);
   });

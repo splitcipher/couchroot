@@ -533,4 +533,107 @@ test('a telemetry save from an earlier visit cannot affect a new pending save',a
   } finally {await p.close();}
  }
 });
+
+test('S90D renders console and HDMI tiles, switches via tv-viewer, and keeps inputs out of saved favorites',async()=>{
+ const consoles=fixtures.inputs('consoles');
+ const p=await setup({inputs:consoles.connected,inputMetadata:consoles.metadata,launchHandoff:true});
+ try {
+  await p.locator('#favorites button.input-tile').nth(3).waitFor();
+  assert.deepEqual(await ids(p),['kIciSQlYEM.plex','9Ur5IzDKqV.TizenYouTube','input.hdmi.1','input.hdmi.2','input.hdmi.3','input.hdmi.4']);
+  assert.equal(await p.locator('button[data-id="input.hdmi.1"]').evaluate(el=>el.classList.contains('console-tile')&&el.classList.contains('console-playstation')),true);
+  assert.equal(await p.locator('button[data-id="input.hdmi.4"]').evaluate(el=>!el.classList.contains('console-tile')),true);
+  await p.locator('button[data-id="input.hdmi.1"]').focus();
+  assert.match(await p.locator('#home-hint').textContent(),/Switch input/);
+  await key(p,'Enter');
+  await p.waitForFunction(()=>window.inputLaunches.length===1);
+  assert.equal(await p.evaluate(()=>window.inputLaunches[0].id),'org.tizen.tv-viewer');
+  assert.equal(await p.evaluate(()=>window.inputLaunches[0].discrete),'XF86DiscretHDMI1');
+  await p.waitForFunction(()=>!document.hidden);
+  await p.evaluate(()=>{window.launchFail=true;});
+  await p.locator('button[data-id="input.hdmi.2"]').click();
+  await p.locator('#launch-error-detail').filter({hasText:'HDMI connection'}).waitFor();
+  await key(p,'Escape');
+  await p.locator('#edit-apps').click();
+  assert.equal(await p.locator('#editor-list button').count(),2);
+  const saved=await p.evaluate(()=>JSON.parse(localStorage.getItem('minimal-hub.shortcuts.v1')||'null'));
+  assert.equal(saved,null);
+ } finally {await p.close();}
+});
+
+test('QN90A omits HDMI tiles and stops 5-second input polling after unsupported result',async()=>{
+ const consoles=fixtures.inputs('consoles');
+ const p=await browser.newPage({viewport:{width:1920,height:1080}});
+ try {
+  await p.addInitScript(fixtures.install,{model:'QN85QN90AAFXZA',apps:fixtures.catalog('test'),inputs:consoles.connected,inputMetadata:consoles.metadata});
+  await p.addInitScript(()=>{
+   window.inputDiscoverCalls=0;
+   let inner;
+   Object.defineProperty(window,'HubInputs',{
+    configurable:true,
+    set(val){
+     const origCreate=val.create;
+     val.create=function(...args){
+      const b=origCreate.apply(this,args);
+      const origDiscover=b.discover;
+      b.discover=function(...dargs){window.inputDiscoverCalls++;return origDiscover.apply(this,dargs);};
+      return b;
+     };
+     inner=val;
+    },
+    get(){return inner;}
+   });
+  });
+  await p.clock.install();
+  await p.goto(base);
+  await p.clock.runFor(200);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),0);
+  assert.equal(await p.evaluate(()=>window.videoSourceCalls),0);
+  assert.equal(await p.locator('#status').textContent(),'');
+  assert.equal(await p.evaluate(()=>window.inputDiscoverCalls),1);
+  await p.clock.runFor(16000);
+  assert.equal(await p.evaluate(()=>window.inputDiscoverCalls),1);
+  await p.evaluate(()=>{
+   Object.defineProperty(document,'hidden',{configurable:true,value:true});
+   document.dispatchEvent(new Event('visibilitychange'));
+   delete document.hidden;
+   document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await p.clock.runFor(16200);
+  assert.equal(await p.evaluate(()=>window.inputDiscoverCalls),1);
+ } finally {await p.close();}
+});
+
+test('S90D keeps polling inputs every 5s, recovers after transient error, and pauses while hidden',async()=>{
+ const consoles=fixtures.inputs('consoles');
+ const p=await browser.newPage({viewport:{width:1920,height:1080}});
+ try {
+  await p.addInitScript(fixtures.install,{model:'QN55S90DAFXZA',apps:fixtures.catalog('test'),inputs:consoles.connected,inputMetadata:consoles.metadata,inputsFail:true});
+  await p.clock.install();
+  await p.goto(base);
+  await p.clock.runFor(200);
+  assert.match(await p.locator('#status').textContent(),/Could not read HDMI inputs/);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),0);
+  await p.evaluate(()=>{window.inputsFail=false;});
+  await p.clock.runFor(5200);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),4);
+  assert.equal(await p.locator('#status').textContent(),'');
+  await p.evaluate(()=>{window.inputsFail=true;});
+  await p.clock.runFor(5200);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),0);
+  assert.match(await p.locator('#status').textContent(),/Could not read HDMI inputs/);
+  await p.evaluate(()=>{window.inputsFail=false;});
+  await p.clock.runFor(5200);
+  assert.equal(await p.locator('#favorites button.input-tile').count(),4);
+  const beforeHide=await p.evaluate(()=>window.videoSourceCalls);
+  await p.evaluate(()=>{
+   Object.defineProperty(document,'hidden',{configurable:true,value:true});
+   document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await p.clock.runFor(12000);
+  assert.equal(await p.evaluate(()=>window.videoSourceCalls),beforeHide);
+  await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event('visibilitychange'));});
+  await p.clock.runFor(250);
+  assert.ok(await p.evaluate(()=>window.videoSourceCalls)>beforeHide);
+ } finally {await p.close();}
+});
 });

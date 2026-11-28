@@ -2,6 +2,8 @@
   'use strict';
   var scenarios = {
     home: { label: 'Home · two favorites' },
+    consoles: { label: 'Home · S90D HDMI consoles', inputs: 'consoles' },
+    'qn90a-home': { label: 'Home · QN90A (no HDMI tiles)', model: 'QN85QN90AAFXZA', inputs: 'consoles' },
     'third-party': { label: 'Installed player · simulation', catalog: 'third-party', favorites: 'all' },
     many: { label: 'Home · full catalog', favorites: 'all' },
     compact: { label: 'Home · compact layout with clock', favorites: 'all', prefs: { 'minimal-hub.layout.v1': 'compact', 'minimal-hub.clock.v1': '12h' } },

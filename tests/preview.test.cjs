@@ -125,3 +125,24 @@ test('third-party fixture retains stock favorites and saved list after failed di
   assert.equal(await page.evaluate(() => localStorage.getItem('minimal-hub.shortcuts.v1')), saved);
   await page.close();
 });
+
+test('preview renders S90D HDMI console tiles and omits them on QN90A scenario', async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const errors = [], external = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => { if (!request.url().startsWith(url + '/')) external.push(request.url()); });
+  await page.goto(url + '/?scenario=consoles');
+  const hub = page.frameLocator('#hub');
+  await hub.locator('#favorites button.input-tile').nth(3).waitFor();
+  assert.equal(await hub.locator('#favorites button').count(), 6);
+  await hub.locator('#favorites button[data-id="input.hdmi.1"]').click();
+  await page.waitForFunction(() => document.getElementById('activity').textContent.includes('org.tizen.tv-viewer:XF86DiscretHDMI1'));
+  await page.selectOption('#scenario', 'qn90a-home');
+  await page.waitForFunction(() => {
+    const doc = document.getElementById('hub')?.contentDocument;
+    return doc && doc.querySelectorAll('#favorites button').length === 2 && doc.querySelectorAll('#favorites button.input-tile').length === 0;
+  });
+  assert.equal(await hub.locator('#status').textContent(), '');
+  assert.deepEqual(errors, []); assert.deepEqual(external, []);
+  await page.close();
+});

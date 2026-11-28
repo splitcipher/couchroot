@@ -167,6 +167,8 @@ def hub_sources(device):
         "feedback.js",
         "device.js",
         "telemetry.js",
+        "console-art.js",
+        "inputs.js",
         "hub.js",
         "telemetry-service.js",
         "qn90a-idle.js",
