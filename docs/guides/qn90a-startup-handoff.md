@@ -7,27 +7,34 @@ combine a pre-systemd entry, a source-role Hub package, the AT-HUB dispatcher
 and signed boot relay, and Samsung's "Autorun Last App" setting.
 
 - **Full boot (quiet boot):** The pre-systemd AWK entry at
-  `/opt/usr/apps/libave/libavePreload` runs the preserved vendor binary and a
-  hash-checked worker before the boot manager selects its mode. When Hub owns
-  the ISP slot and `db/boot/last_service` is `vc-service` or `tv-service`, the
-  worker restores `isp-service` so the firmware starts Live TV hidden
-  (`init_mode_background`). Hub 0.5.3 is registered as a source app
-  (`D2TV=ISPBound`, `is_ispbound=1`). The `/opt/etc/parseinfo.sh` hook then runs
-  the AT-HUB dispatcher, which submits the signed relay once (installed as
-  0.2.10: the 0.2.9 build reinstalled under the next version number while
-  qualifying the SSH control plane); the relay checks
+  `/opt/usr/apps/libave/libavePreload` runs the preserved vendor binary and the
+  hash-checked `source.sh` worker before the boot manager selects its mode
+  (conservative default, `launch.sh` retired). When Hub owns the ISP slot and
+  `db/boot/last_service` is `vc-service` or `tv-service`, the worker restores
+  `isp-service` so the firmware starts Live TV hidden (`init_mode_background`).
+  Hub `0.5.6` (reconciled console-tiles UI with 5-second input polling disabled
+  on unsupported TVs) is registered as a source app (`D2TV=ISPBound`,
+  `is_ispbound=1`, preserved profile-driven via `tvsetup/profiles/qn90a.json`).
+  The `/opt/etc/parseinfo.sh` hook then runs the AT-HUB dispatcher, which
+  submits the signed relay once (`MiniHubBoot` `0.2.10`); the relay checks
   identity, foreground and power, launches Hub once with
   `__NO_LOADING_LAUNCH=enable` if needed, confirms stable Hub foreground, and
   re-arms `isp-service` on terminal outcomes.
-- **Early launch worker (opt-in; single launch owner):** `native/qn90a-early/launch.sh.in`
-  is now behind an explicit opt-in (`python -m tvsetup.qn90a_early install --early-launch`;
-  default `install` omits and removes it). When opted in, it waits for the
-  background-mode marker, `amd_ready`, the window-manager marker and the owner
-  session, checks that `/tmp/minimal-hub-boot/claimed` does not already exist,
-  and submits the signed relay (`MiniHubBoot.Start`) once instead of launching
-  Hub directly. That keeps the signed relay and its `/tmp/minimal-hub-boot/claimed`
-  lock as the sole Hub launch owner per boot, eliminating the duplicate launch
-  observed on 2026-11-28 while preserving the dispatcher as the fallback.
+- **Early launch worker (opt-in; retired on TV):** `native/qn90a-early/launch.sh.in`
+  is behind an explicit opt-in (`python -m tvsetup.qn90a_early install --early-launch`;
+  default `install` omits and removes it). In 5+6 software-reboot comparisons on
+  2026-11-28, routing the early worker through `MiniHubBoot.Start` eliminated
+  the duplicate launch (`attempts=1/1` on 5/5 boots), but the `4.3 s` trigger
+  exited `status=255` on 5/5 boots (too early for the `.NET` relay), left
+  `couchroot-early-hub-launch.service` failed, and slowed `hub-first` (median
+  `26.57 s` vs `23.02 s` in conservative mode). The TV therefore runs in
+  conservative mode (`launch.sh` absent).
+- **Reviewed ad/ACR startup exclusions:** Vendor `ConditionPathExists` markers
+  at `/opt/usr/share/systemd/system/pisa-service` (`adagent-service`,
+  `pisa-service`) and `/opt/usr/share/systemd/system/canalysis-daemon`
+  (`canalysis-service`) are active and managed via
+  `python -m tvsetup.qn90a_markers` (qualified across 3+3+3 software reboots;
+  see [ad and tracker cleanup](../lab/devices/qn90a/ad-tracker-cleanup-20261128.md)).
 - **Same-boot sleep/wake:** Samsung's "Autorun Last App" setting
   (`db/menu/app_booting=1`) keeps the context manager from activating Live TV on
   a quick wake, returning directly to the last app (Hub when Hub was in front).
@@ -37,33 +44,33 @@ and signed boot relay, and Samsung's "Autorun Last App" setting.
   an empty foreground is shown with the display on, leaves a retained Hub or
   another app alone, and restores `isp-service`.
 - **Control plane:** These components are managed over the QN90A root SSH
-  control plane (set `TV_SETUP_SSH_STATE` for `bin/tv-setup`, `bin/deploy-ui`
-  and `python -m tvsetup.qn90a_early`; unset falls back to SDB). See the
-  [SSH control plane guide](ssh-control-plane.md).
+  control plane (set `TV_SETUP_SSH_STATE` for `bin/tv-setup`, `bin/deploy-ui`,
+  `python -m tvsetup.qn90a_early`, and `python -m tvsetup.qn90a_markers`; unset
+  falls back to SDB). See the [SSH control plane guide](ssh-control-plane.md).
 
 | Component on TV | Managed by |
 | --- | --- |
-| Pre-systemd saved-source and early-launch entry (`/opt/usr/apps/libave/libavePreload`) | `.venv/bin/python -m tvsetup.qn90a_early` |
-| Dispatcher hook, welcome + standby routing rules, signed relay 0.2.10 | `bin/tv-setup --components startup` |
-| Hub source-role metadata (`D2TV=ISPBound`, profile-driven via `tvsetup/profiles/qn90a.json`) | Preserved on Hub builds/updates (`bin/deploy-ui`, `bin/tv-setup`); S90D omits it |
+| Pre-systemd saved-source entry (`/opt/usr/apps/libave/libavePreload`, conservative mode) | `.venv/bin/python -m tvsetup.qn90a_early` |
+| Reviewed ad/ACR vendor condition markers (`/opt/usr/share/systemd/system/{pisa-service,canalysis-daemon}`) | `.venv/bin/python -m tvsetup.qn90a_markers` |
+| Dispatcher hook, welcome + standby routing rules, signed relay `0.2.10` | `bin/tv-setup --components startup` |
+| Hub `0.5.6` with profile-driven `D2TV=ISPBound` (`tvsetup/profiles/qn90a.json`) | `bin/deploy-ui`, `bin/tv-setup` (S90D omits `D2TV=ISPBound`) |
 | "Autorun Last App" (`db/menu/app_booting=1`) | Samsung menu (Settings → General → Smart Features → Autorun Last App) or guarded daemon write; outside the setup journal |
 
-**Not yet established:** repeatability across many boots (the quiet-boot,
-pre-systemd, wake and early-launch observations are from one or two cycles each,
-and the 0.9 s pre-systemd lead is not a guaranteed bound); the cause of the
-~15-second dimming after early launch and whether early launch improves usable
-startup time; same-boot wake from another app's foreground, wakes inside the
-first 120 seconds of a boot (refused by the boot claim), and other wake reasons
-or Ambient interactions; soft power-off and TV Plus audio under quiet boot; and
-first-paint or remote-input latency (relay records measure framework foreground
-only).
+**Not yet established:** AC mains power-cycle (unplug/replug) behavior and
+soft-power-off/on behavior under the current conservative configuration (the
+2026-11-28 repeatability trials were 21 software reboots via DeviceD, not AC
+cold starts or sleep/wake); whether the ~15-second visual dimming previously
+reported by the owner still occurs; same-boot wake from another app's
+foreground, wakes inside the first 120 seconds of a boot, and Ambient/Voice/TV
+Plus/SmartThings physical user interactions; and first-paint or physical
+remote-input latency (relay records measure framework foreground only).
 
-**Recovery order:** (1) press Home to open Hub now; (2) restore the vendor
-pre-systemd program with `.venv/bin/python -m tvsetup.qn90a_early restore`;
-(3) set `db/menu/app_booting` back to `0` to restore prior wake behavior;
-(4) set `db/boot/last_service` back to `vc-service` for normal-mode boots and
-roll the source-role trial back to the prepared 0.5.4 inverse (do not uninstall
-Hub); (5) roll back the `startup` component through `bin/tv-setup`.
+**Recovery order:** (1) press Home to open Hub now; (2) remove the ad/ACR
+markers with `.venv/bin/python -m tvsetup.qn90a_markers remove --family advertising --family canalysis`;
+(3) restore the vendor pre-systemd program with `.venv/bin/python -m tvsetup.qn90a_early restore`;
+(4) set `db/menu/app_booting` back to `0` to restore prior wake behavior;
+(5) roll Hub back with `bin/tv-setup rollback` using an enrolled signed inverse
+(do not uninstall Hub); (6) roll back the `startup` component through `bin/tv-setup`.
 
 ## History and evidence
 
