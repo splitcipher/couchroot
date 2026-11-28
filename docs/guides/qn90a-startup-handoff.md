@@ -32,9 +32,14 @@ and signed boot relay, and Samsung's "Autorun Last App" setting.
 - **Reviewed ad/ACR startup exclusions:** Vendor `ConditionPathExists` markers
   at `/opt/usr/share/systemd/system/pisa-service` (`adagent-service`,
   `pisa-service`) and `/opt/usr/share/systemd/system/canalysis-daemon`
-  (`canalysis-service`) are active and managed via
-  `python -m tvsetup.qn90a_markers` (qualified across 3+3+3 software reboots;
-  see [ad and tracker cleanup](../lab/devices/qn90a/ad-tracker-cleanup-20261128.md)).
+  (`canalysis-service`) are active and managed through the opt-in QN90A-only
+  `bin/tv-setup` component `--components ad-markers` (off by default, refused
+  for S90D, using the shared journal, transport binding, and rollback; qualified
+  across 3+3+3 trial software reboots plus `tv-setup` adoption, rollback,
+  re-apply, and 2 confirming software reboots on 2026-11-28; read-only
+  inspection also remains available via `python -m tvsetup.qn90a_markers
+  plan|status`; see
+  [ad and tracker cleanup](../lab/devices/qn90a/ad-tracker-cleanup-20261128.md)).
 - **Same-boot sleep/wake:** Samsung's "Autorun Last App" setting
   (`db/menu/app_booting=1`) keeps the context manager from activating Live TV on
   a quick wake, returning directly to the last app (Hub when Hub was in front).
@@ -45,32 +50,41 @@ and signed boot relay, and Samsung's "Autorun Last App" setting.
   another app alone, and restores `isp-service`.
 - **Control plane:** These components are managed over the QN90A root SSH
   control plane (set `TV_SETUP_SSH_STATE` for `bin/tv-setup`, `bin/deploy-ui`,
-  `python -m tvsetup.qn90a_early`, and `python -m tvsetup.qn90a_markers`; unset
-  falls back to SDB). See the [SSH control plane guide](ssh-control-plane.md).
+  and `python -m tvsetup.qn90a_early`; unset falls back to SDB). Scoped reboot
+  verification (`bin/tv-setup verify --device qn90a --reboot --components
+  startup --wait-seconds 180`) verifies only selected components without hanging
+  on unselected telemetry. See the
+  [SSH control plane guide](ssh-control-plane.md).
 
 | Component on TV | Managed by |
 | --- | --- |
 | Pre-systemd saved-source entry (`/opt/usr/apps/libave/libavePreload`, conservative mode) | `.venv/bin/python -m tvsetup.qn90a_early` |
-| Reviewed ad/ACR vendor condition markers (`/opt/usr/share/systemd/system/{pisa-service,canalysis-daemon}`) | `.venv/bin/python -m tvsetup.qn90a_markers` |
+| Reviewed ad/ACR vendor condition markers (`/opt/usr/share/systemd/system/{pisa-service,canalysis-daemon}`) | `bin/tv-setup plan\|status\|apply\|verify --device qn90a --components ad-markers` and `bin/tv-setup rollback --device qn90a --run RUN_ID --yes` (read-only `tvsetup.qn90a_markers plan\|status`) |
 | Dispatcher hook, welcome + standby routing rules, signed relay `0.2.10` | `bin/tv-setup --components startup` |
 | Hub `0.5.6` with profile-driven `D2TV=ISPBound` (`tvsetup/profiles/qn90a.json`) | `bin/deploy-ui`, `bin/tv-setup` (S90D omits `D2TV=ISPBound`) |
 | "Autorun Last App" (`db/menu/app_booting=1`) | Samsung menu (Settings → General → Smart Features → Autorun Last App) or guarded daemon write; outside the setup journal |
 
 **Not yet established:** AC mains power-cycle (unplug/replug) behavior and
-soft-power-off/on behavior under the current conservative configuration (the
-2026-11-28 repeatability trials were 21 software reboots via DeviceD, not AC
-cold starts or sleep/wake); whether the ~15-second visual dimming previously
-reported by the owner still occurs; same-boot wake from another app's
-foreground, wakes inside the first 120 seconds of a boot, and Ambient/Voice/TV
-Plus/SmartThings physical user interactions; and first-paint or physical
-remote-input latency (relay records measure framework foreground only).
+same-boot soft-power-off/on behavior under the current conservative Hub `0.5.6`
++ `ad-markers` configuration (the 2026-11-28 trials were **23 software reboots**
+via DeviceD—5 early-launch, 6 conservative Hub `0.5.3`, 1 post-deploy Hub
+`0.5.6`, 9 `ad-markers` arm trials, and 2 tie-off verifications—not AC cold
+starts or sleep/wake; earlier 2026-11-28 owner-watched AC and sleep/wake checks
+predated Hub `0.5.6` and `ad-markers`); whether the ~15-second visual dimming
+previously reported by the owner still occurs; same-boot wake from another app's
+foreground, wakes inside the first 120 seconds of a boot, and
+Ambient/Voice/TV Plus/SmartThings physical user interactions; and first-paint or
+physical remote-input latency (relay records measure framework foreground only).
 
 **Recovery order:** (1) press Home to open Hub now; (2) remove the ad/ACR
-markers with `.venv/bin/python -m tvsetup.qn90a_markers remove --family advertising --family canalysis`;
-(3) restore the vendor pre-systemd program with `.venv/bin/python -m tvsetup.qn90a_early restore`;
-(4) set `db/menu/app_booting` back to `0` to restore prior wake behavior;
-(5) roll Hub back with `bin/tv-setup rollback` using an enrolled signed inverse
-(do not uninstall Hub); (6) roll back the `startup` component through `bin/tv-setup`.
+markers with `bin/tv-setup rollback --device qn90a --run RUN_ID --yes` (or
+remove the exact hash-checked files under `/opt/usr/share/systemd/system/` and
+reboot); (3) restore the vendor pre-systemd program with
+`.venv/bin/python -m tvsetup.qn90a_early restore`; (4) set `db/menu/app_booting`
+back to `0` to restore prior wake behavior; (5) roll Hub back with
+`bin/deploy-ui rollback --device qn90a --run RUN_ID --yes` using an enrolled
+signed inverse (do not uninstall Hub); (6) roll back the `startup` component
+through `bin/tv-setup rollback`.
 
 ## History and evidence
 
@@ -596,6 +610,8 @@ no Live TV. The setting did not change full-boot behavior on this boot.
 
 
 ### Early Hub launch from the pre-systemd entry — 2026-11-28
+
+_Superseded: early launch is now behind `--early-launch` opt-in and retired on the TV after the 5+6 software-reboot comparison. See Current state._
 
 One measured boot put the launch request at 15.8 s although the window manager
 was ready at about 2.2 s and the app-launch daemon at about 5.2 s: the vendor

@@ -74,10 +74,13 @@ decompilation flows behind the existing profiles.
 **Control plane.** On a configured QN90A, the host-key-pinned root
 [SSH control plane](docs/guides/ssh-control-plane.md) (selected by setting
 `TV_SETUP_SSH_STATE`) is the primary way to inspect and update the TV without an
-SDB session, Developer Mode host change or root agent. Boot start of the
-supervised service has been observed on one boot so far, and package rollback
-and UI deployment over SSH have not yet been exercised on a TV. SDB remains the
-path for first-time setup, the S90D (where SSH is offline preparation only),
+SDB session, Developer Mode host change or root agent. On 2026-11-28, QN90A UI
+deployment (`bin/deploy-ui apply --launch`), signed forward package rollback, opt-in
+`ad-markers` setup/rollback, and scoped `verify --reboot --components startup`
+were exercised over SSH, and boot-hook startup of the supervised SSH service
+repeated across 24 software reboots (AC mains power cycles and sleep/wake under
+the latest configuration still need owner confirmation at the TV). SDB remains
+the path for first-time setup, the S90D (where SSH is offline preparation only),
 reviewed app cleanup, SSH service upgrades or rollbacks, and recovery.
 
 ### Check your TV first

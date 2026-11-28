@@ -17,10 +17,12 @@ establish painted pixels or physical remote input.
 - No systemd units were masked, no firmware files were edited, no packages were
   uninstalled, and no guards were weakened.
 - Each trialed family uses Samsung's existing negative `ConditionPathExists`
-  guard under `/opt/usr/share/systemd/system/`, managed by
-  `python -m tvsetup.qn90a_markers` with firmware pinning, ancestor non-symlink
-  directory checks, exact unit-file SHA-256 verification, atomic `link`/`ln -T`
-  creation, and exact-hash inverse removal.
+  guard under `/opt/usr/share/systemd/system/`, managed through the opt-in
+  QN90A-only `bin/tv-setup --components ad-markers` component (sharing
+  definitions and read-only inspection with `tvsetup.qn90a_markers`), with
+  firmware pinning, ancestor non-symlink directory checks, exact unit-file
+  SHA-256 verification, atomic `link`/`ln -T` creation, and journalled
+  exact-hash rollback.
 
 ## Inventory and classification (firmware 2310.0)
 
@@ -48,7 +50,7 @@ A bounded 15-second DNS sample on `wlan0` confirmed that the owner's LAN DNS
 resolver already sinkholes Samsung telemetry domains (for example,
 `lcprd1.samsungcloudsolution.net` resolves to `0.0.0.0` / `::`).
 
-- **On the TV (`tvsetup.qn90a_markers`):** Stop `adagent-service`,
+- **On the TV (`bin/tv-setup --components ad-markers`):** Stop `adagent-service`,
   `pisa-service`, and `canalysis-service` before launch using Samsung's vendor
   condition markers. This reclaims ~`32 MiB` RSS + ~`7 MiB` swap, removes
   `adagent-service` from `basic.target` early boot (`1.69 s`), and eliminates
@@ -107,22 +109,31 @@ is reported below:
   native `input_keyevent XF86Home` returned foreground to `MiniHub001.Hub`.
   `app-context-manager.service`, `com.samsung.tv.airplay-service.service`,
   `connman.service`, and root SSH remained active.
-- **Live inverses verified:** Both `remove --family advertising` and
-  `remove --family canalysis` were executed live on the QN90A between arms and
-  restored the exact absent-marker state (`pisa-service` restarted immediately
-  via `pisa-service.path` upon marker removal).
+- **Live inverses and `tv-setup` integration verified:** Between trial arms,
+  both families were removed and restored cleanly (`pisa-service` restarted
+  immediately via `pisa-service.path` upon marker removal). After integrating
+  `ad-markers` into `bin/tv-setup` on 2026-11-28, live QN90A checks verified
+  non-mutating adoption of the already-installed markers, journalled `apply` →
+  `bin/tv-setup rollback` (exact-hash removal) → fresh `apply` (exact-hash
+  restoration), and two subsequent software reboots (`4571ac32-2aed-4e65-beb8-b4f7d2570c23`,
+  `hub-first=23.800 s`, and `93355725-ea4d-4f17-a0d1-647002b34c8f`,
+  `hub-first=19.947 s`) with `MiniHub001.Hub` foreground, root SSH active, and
+  `bin/tv-setup verify --device qn90a --components ad-markers` exiting `0`.
 
 ## Applying, inspecting, and rolling back
 
 ```sh
 # Inspect markers, unit hashes, and systemd exclusion status (read-only)
+TV_SETUP_SSH_STATE=... bin/tv-setup status --device qn90a --components ad-markers
+TV_SETUP_SSH_STATE=... bin/tv-setup verify --device qn90a --components ad-markers
 TV_SETUP_SSH_STATE=... .venv/bin/python -m tvsetup.qn90a_markers status
 
-# Apply both reviewed families (firmware-pinned and unit-hash-checked)
-TV_SETUP_SSH_STATE=... .venv/bin/python -m tvsetup.qn90a_markers apply --family advertising --family canalysis
+# Plan and apply both reviewed families through the shared setup journal
+TV_SETUP_SSH_STATE=... bin/tv-setup plan --device qn90a --components ad-markers
+TV_SETUP_SSH_STATE=... bin/tv-setup apply --device qn90a --components ad-markers --yes
 
-# Exact-hash rollback (removes only Couchroot-owned marker files)
-TV_SETUP_SSH_STATE=... .venv/bin/python -m tvsetup.qn90a_markers remove --family advertising --family canalysis
+# Journalled exact-hash rollback (removes only Couchroot-owned marker files)
+TV_SETUP_SSH_STATE=... bin/tv-setup rollback --device qn90a --run RUN_ID --yes
 ```
 
 To undo by hand over root SSH (after checking the exact file hashes

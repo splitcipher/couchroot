@@ -14,9 +14,9 @@ variable to return to SDB.
 | Operation | Control plane | Status |
 | --- | --- | --- |
 | Status and plan (`tv-setup`) | SSH | Qualified on QN90A (`status` ~2 s vs 1+ min on SDB) |
-| UI deployment (`bin/deploy-ui`) | SSH | Uses SSH when set; a UI deployment over SSH has not yet been run on a TV |
-| Component setup (`bin/tv-setup`) | SSH | Relay install, startup rules, file writes qualified |
-| Startup entry (`qn90a_early`) | SSH | Uses SSH when set; falls back to SDB when unset |
+| UI deployment (`bin/deploy-ui`) | SSH | Qualified on QN90A (2026-11-28: Hub `0.5.3` → `0.5.4`, signed forward rollback to `0.5.5`, then forward deploy to `0.5.6` with `--launch`) |
+| Component setup (`bin/tv-setup`) | SSH | Qualified on QN90A: `startup` (relay install, routing rules, guarded writes), opt-in `ad-markers` (adopt/apply/verify/rollback), and scoped `verify --reboot --components` |
+| Startup entry (`qn90a_early`) | SSH | Qualified on QN90A (conservative default; `--early-launch` opt-in retired on TV) |
 | Reviewed app cleanup | SDB | Refused over SSH; needs the managed SDB transport |
 | Service upgrade / rollback | SDB | `supervisor.py` switches the service over SDB |
 | First-time service install | SDB | Research code only; not a product workflow |
@@ -147,8 +147,10 @@ installation):
   `TV_SETUP_SSH_STATE` to use the managed SDB transport.
 - **SSH service upgrade or rollback**: `supervisor.py` switches the service
   over SDB so a bad build is never repaired through itself.
-- **Recovery when SSH does not answer**: keep Developer Mode pointing at the
-  management computer until SSH boot start has repeated across several boots.
+- **Recovery when SSH does not answer**: keep SDB available as the fallback
+  (boot-hook startup has repeated across 24 software reboots, but AC mains
+  power cycles and sleep/wake under the final configuration still need owner
+  confirmation).
 - **Anything on the S90D**: SSH on the S90D is offline preparation only; every
   remote entry point refuses that profile.
 - **First-time service installation**: the service is research-directory code
@@ -162,12 +164,14 @@ All on-TV observations below are from **2026-11-28** on one QN90A TV
 | Area | Status (2026-11-28) |
 | --- | --- |
 | Read paths (`status`, `plan`, snapshot) | Observed: snapshot ~1.2 s, `status` ~2 s (1+ min on SDB) |
-| Setup mutations over SSH only | Observed: signed relay install with recovery enrolled, routing-rule removal, `tv-setup apply --components startup` restore, guarded file publication |
+| Setup mutations over SSH only | Observed: signed relay install (`MiniHubBoot` `0.2.10`) with recovery enrolled, routing-rule removal/restore, guarded file publication, and opt-in `ad-markers` adopt/apply/rollback/re-apply/verify |
+| UI deployment (`bin/deploy-ui`) over SSH | Observed: Hub `0.5.3` → `0.5.4`, signed forward rollback to `0.5.5`, then forward deploy to `0.5.6` with `--launch` owner-session activation, foreground settle wait, and `D2TV=ISPBound` preserved (`is_ispbound=1`) |
+| Package rollback over SSH | Observed once: `bin/deploy-ui rollback` forward-version signed recovery (`0.5.4` → `0.5.5`) with exact installed-byte readback |
+| Scoped reboot verification (`verify --reboot --components`) | Observed once: `bin/tv-setup verify --device qn90a --reboot --components startup --wait-seconds 180` exited `0` (~49 s) without hanging on unselected telemetry |
 | Listener hardening | Observed: accept-error resilience, TCP keepalive slot release, bounded 5 s output drain, 16 sessions / 32 channels default |
 | Crash restart supervision | Observed twice: `SIGKILL` restarted the service ~2 s later |
-| Boot-hook startup | Observed on **one boot only** (new boot ID, no SDB or manual start) |
+| Boot-hook startup | Observed across **24 software reboots** (1 initial qualification boot + 21 Phase 3/4 trial reboots + 2 tie-off reboots on 2026-11-28; new boot ID each time, no SDB or manual start). **Limits:** software reboots via DeviceD only; AC mains unplug/replug and same-boot sleep/wake under the current Hub `0.5.6` + `ad-markers` state remain to be confirmed at the TV |
 | `supervisor.py rollback` | Observed once against a boot-started supervisor, then re-applied |
-| Package rollback over SSH | **Not exercised** on a TV |
 | Reviewed app cleanup over SSH | **Not supported** (refused; requires managed SDB) |
 | First-time service installation | **Not a product workflow** (research code only) |
 | S90D remote SSH | **Not supported** (offline preparation only; refused) |

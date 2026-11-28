@@ -18,11 +18,14 @@ Choose the narrowest workflow matching the user's request:
 
 On the QN90A, prefer the host-key-pinned root SSH service over SDB when
 `TV_SETUP_SSH_STATE` points to the private state directory (`client_rsa` and
-single-entry `known_hosts`); unset it to use SDB. With it set, `bin/tv-setup`,
-`bin/deploy-ui`, and `python -m tvsetup.qn90a_early` use SSH without SDB,
-Developer Mode loopback, or the root agent. Use SDB for first-time setup, the
-S90D (SSH is offline preparation only), reviewed app cleanup, SSH service
-upgrade/rollback, and recovery. See
+single-entry `known_hosts`); unset it to use SDB. With it set, `bin/tv-setup`
+(including opt-in QN90A-only `--components ad-markers` and scoped
+`verify --reboot --components ...`), `bin/deploy-ui` (UI deploy with `--launch`
+and signed forward `rollback`), and `python -m tvsetup.qn90a_early`
+(conservative default; `--early-launch` is opt-in and disabled on the TV) all
+run over SSH without SDB, Developer Mode loopback, or the root agent. Use SDB
+for first-time setup, the S90D (SSH is offline preparation only), reviewed app
+cleanup, SSH service upgrade/rollback, and recovery. See
 [SSH control plane](../../../docs/guides/ssh-control-plane.md).
 
 Each SSH operation is one bounded invocation journalled before and after and is

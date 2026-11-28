@@ -218,8 +218,16 @@ permits removal.
 ```sh
 bin/tv-setup status --device qn90a
 bin/tv-setup verify --device qn90a
+bin/tv-setup plan --device qn90a --components ad-markers   # opt-in, QN90A-only
 bin/tv-setup rollback --device qn90a --run RUN_ID --yes
 ```
+
+`ad-markers` is an opt-in, QN90A-only component (off by default and refused for
+S90D). It manages Samsung's reviewed vendor `ConditionPathExists` markers for
+advertising (`adagent-service`, `pisa-service`) and ACR (`canalysis-service`)
+through the shared setup journal, backup/rollback flow, and verification checks
+without masking systemd units. See
+[QN90A ad and tracker cleanup](../lab/devices/qn90a/ad-tracker-cleanup-20261128.md).
 
 Unknown firmware/resources/protection metadata or incomplete uninstalls block
 apply.
@@ -234,12 +242,16 @@ it by setting `TV_SETUP_SSH_STATE` to the private directory containing
 `client_rsa` and a single-host `known_hosts`; unset the variable to return to
 SDB.
 
-Key limits: reviewed app cleanup still requires SDB, SSH is unavailable on the
-S90D (offline preparation only), package rollback over SSH has not been
-exercised on a TV, and boot start has been observed on one boot so keep SDB
-available for recovery. See the [SSH control plane](ssh-control-plane.md) guide
-for quick start, behaviour, service supervision, qualification status, and
-troubleshooting.
+Qualification and limits (2026-11-28): on the owner's QN90A, `bin/tv-setup`
+(`startup`, opt-in `ad-markers`, scoped `verify --reboot --components startup`),
+`bin/deploy-ui` (`apply --launch`, `rollback`, `verify`), and `qn90a_early` have
+all been exercised over SSH, and boot-hook SSH startup has repeated across 24
+software reboots. Reviewed app cleanup still requires SDB, SSH is unavailable on
+the S90D (offline preparation only), and AC mains power cycles and sleep/wake
+under the final configuration still need owner confirmation, so keep SDB
+available as the recovery fallback. See the
+[SSH control plane](ssh-control-plane.md) guide for quick start, behaviour,
+service supervision, qualification status, and troubleshooting.
 
 ## Request external SDB maintenance
 
@@ -585,14 +597,19 @@ S90D's AT-HUB helper and records a manual launch. It is not autonomous boot proo
 ```sh
 bin/tv-setup verify --device qn90a --privileged-inspection
 bin/tv-setup verify --device qn90a --reboot --wait-seconds 180
+bin/tv-setup verify --device qn90a --reboot --components startup --wait-seconds 180
 ```
 
-Reboot verification requests one reboot, then observes a new boot ID, independent
-startup evidence, collector freshness and both-device dashboard/history health.
-It **never launches Hub or starts the collector** to make verification pass. A
-timeout is unverified; the reboot request is not retried. Physical Home/AirPlay,
-saver animation, playback, standby/wake and original Samsung Home recovery need
-owner hardware acceptance on each model.
+Reboot verification requests one reboot, then observes a new boot ID and checks
+only the reboot-verifiable components selected by `--components` (for example,
+`startup` alone checks independent startup evidence without waiting on drifted
+or unselected telemetry or NAS dashboard checks; `ad-markers` checks post-reboot
+systemd service exclusion; selecting only non-reboot-verifiable components such
+as `hub` is refused before rebooting). It **never launches Hub or starts the
+collector** to make verification pass. Every wait has a bounded timeout and
+names the specific failing or missing check on failure; the reboot request is
+not retried. Physical Home/AirPlay, saver animation, playback, standby/wake and
+original Samsung Home recovery need owner hardware acceptance on each model.
 
 `--wait-seconds` bounds the observation period after the single reboot request
 returns; the preceding snapshot and reboot request have separate transport

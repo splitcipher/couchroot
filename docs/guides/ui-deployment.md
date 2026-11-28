@@ -8,10 +8,12 @@ package version, backup, content readback and recovery journal. Use
 On the QN90A, `bin/deploy-ui` uses the host-key-pinned root
 [SSH control plane](ssh-control-plane.md) when `TV_SETUP_SSH_STATE` is set, with
 SDB and `--agent` as fallbacks; on the S90D, use SDB or `--agent` (SSH is
-offline preparation only). A UI deployment over SSH has not yet been run on a
-TV; only a signed relay package installation over SSH has been exercised on the
-QN90A (2026-11-28), and package rollback over SSH has not been exercised on a
-TV.
+offline preparation only). On 2026-11-28, QN90A SSH UI deployment (`--launch`
+owner-session activation and foreground settle wait), signed forward-version
+package rollback (`bin/deploy-ui rollback`), and `D2TV=ISPBound` source
+registration preservation were all exercised live on the owner's QN90A. Visual
+presentation, remote navigation, and playback still require owner confirmation
+at the TV.
 
 ## Normal update
 
@@ -66,10 +68,13 @@ a timeout or lost connection is an unknown outcome to inspect. The run journal
 records transport `ssh`, and `resume` or `rollback` refuses to continue over a
 different transport. See [how operations behave](ssh-control-plane.md#how-operations-behave).
 
-Qualification limit: a `bin/deploy-ui` update over SSH has not been run on a TV.
-Only a signed relay package installation (with signed recovery enrolled) has
-been exercised over SSH on the QN90A (2026-11-28), and package rollback over SSH
-has not been exercised on a TV. See
+Qualification status (2026-11-28): on the owner's QN90A, `bin/deploy-ui apply`
+(Hub `0.5.3` → `0.5.4`), `bin/deploy-ui rollback` (signed forward recovery
+`0.5.4` → `0.5.5`), `bin/deploy-ui apply --device qn90a --launch --yes` (Hub
+`0.5.5` → `0.5.6`), and `bin/deploy-ui verify` all completed over SSH with exact
+installed-byte readback, owner-session Hub activation, and `D2TV=ISPBound`
+preserved. Installed readback and framework foreground do not establish painted
+pixels, remote input, or playback; see
 [qualification status](ssh-control-plane.md#qualification-status).
 
 Unset `TV_SETUP_SSH_STATE` to use SDB (required on the S90D, where SSH is
