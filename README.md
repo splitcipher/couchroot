@@ -25,9 +25,13 @@ apps and contain no live device or account data.*
   Home remains one shortcut away.
 - **Optional TV monitoring.** Basic health counters on QN90A; app, process and
   startup inspection on S90D. The launcher works without telemetry or a NAS.
-- **Administration with recovery.** A separate root agent provides
-  authenticated commands, file transfers and jobs. Setup tools verify device
-  identity and keep backups and journals for interrupted operations.
+- **Administration with recovery.** On the QN90A, a host-key-pinned root
+  [SSH control plane](docs/guides/ssh-control-plane.md) is the primary
+  transport for routine setup and updates, with Samsung's SDB debug bridge as
+  the installation and recovery fallback. On the S90D (and for initial setup or
+  app cleanup), administration uses SDB alongside an optional root agent. Setup
+  tools verify device identity and keep backups and journals for interrupted
+  operations.
 
 <table>
   <tr>
@@ -66,6 +70,15 @@ installation signed with your own Samsung certificates, not a downloadable WGT.
 Got a different model? [Porting to a new TV or firmware](docs/guides/porting-to-a-new-tv.md)
 walks through building your own device profile, debugging a port and the
 decompilation flows behind the existing profiles.
+
+**Control plane.** On a configured QN90A, the host-key-pinned root
+[SSH control plane](docs/guides/ssh-control-plane.md) (selected by setting
+`TV_SETUP_SSH_STATE`) is the primary way to inspect and update the TV without an
+SDB session, Developer Mode host change or root agent. Boot start of the
+supervised service has been observed on one boot so far, and package rollback
+and UI deployment over SSH have not yet been exercised on a TV. SDB remains the
+path for first-time setup, the S90D (where SSH is offline preparation only),
+reviewed app cleanup, SSH service upgrades or rollbacks, and recovery.
 
 ### Check your TV first
 
@@ -145,6 +158,7 @@ do not count. Current TV preferences remain preserved. See the [first-run setup 
 
 | Task | Guide |
 | --- | --- |
+| Administer a configured QN90A over root SSH | [SSH control plane](docs/guides/ssh-control-plane.md) (`TV_SETUP_SSH_STATE`) |
 | Update Hub on a configured TV | [UI deployment](docs/guides/ui-deployment.md) (`bin/deploy-ui`) |
 | Add telemetry or other components | [Full setup](docs/guides/tv-setup.md) (`bin/tv-setup`) and [telemetry](docs/guides/telemetry.md) |
 | Install or administer the root agent | [Agent enrollment and recovery](agent/README.md) |

@@ -16,6 +16,7 @@
 | S90D native agent 0.7.54 (#33) | Forward/reverse handoffs, root command/job, retained-job preservation, native gate and unattended reboot passed | Interrupted-upgrade fault injection and physical UI/standby/endurance checks |
 | QN90A native agent 0.7.54 on exact 2310.0 | Guarded recovery, verified native executable, root command/job, retained-job preservation and owner-confirmed unattended reboot passed; see [qualification record](../lab/devices/qn90a/firmware-2310-agent-trial.md) | Standby, AC-power loss, physical Home/fallback, full setup/cleanup and interrupted-upgrade acceptance |
 | QN90A WebView launcher | Experimental; prior measurements are revision-specific | Fresh hardware acceptance |
+| QN90A signed startup handoff | 0.2.5 installed with reviewed hook migration; first cold-start test stayed black until Home. Root agent recovered independently; relay left no claim/status. 0.2.6 adds entry diagnostics; [candidate boundaries](../guides/qn90a-startup-handoff.md) | Automatic startup remains unqualified: determine invocation/refusal cause, then test cold/mains presentation and input/audio; standby is separate |
 
 The S90D final reboot verified the actual native executable hash, stable selection,
 no pending markers and both service startup flags enabled. Original on-demand

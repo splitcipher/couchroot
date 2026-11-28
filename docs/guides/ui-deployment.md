@@ -5,6 +5,14 @@ QN90A. It reuses the setup engine's model/identity checks, signing trust, forwar
 package version, backup, content readback and recovery journal. Use
 [`tv-setup`](tv-setup.md) for first-time setup and other device components.
 
+On the QN90A, `bin/deploy-ui` uses the host-key-pinned root
+[SSH control plane](ssh-control-plane.md) when `TV_SETUP_SSH_STATE` is set, with
+SDB and `--agent` as fallbacks; on the S90D, use SDB or `--agent` (SSH is
+offline preparation only). A UI deployment over SSH has not yet been run on a
+TV; only a signed relay package installation over SSH has been exercised on the
+QN90A (2026-11-28), and package rollback over SSH has not been exercised on a
+TV.
+
 ## Normal update
 
 ```sh
@@ -24,11 +32,43 @@ the matching prior signed Hub package. Preparation refuses an update without
 that verified inverse; a file archive alone is insufficient. Apply/readback
 failure automatically attempts signed recovery after installer reconciliation.
 An uncertain recovery remains pending and must be inspected without replaying
-installation. These requirements apply to both SDB and loopback agent updates.
+installation. These requirements apply to SSH, SDB and loopback agent updates.
 
 Both selections build the same unified Hub bytes. Runtime model detection
 selects model-specific behavior; each TV still uses its own signing profile,
 identity checks, backup and recovery journal.
+
+### Update over root SSH (QN90A)
+
+On a QN90A with the managed SSH service installed, set `TV_SETUP_SSH_STATE` to
+the private state directory (`client_rsa` and single-entry `known_hosts`) before
+running `bin/deploy-ui`:
+
+```sh
+export TV_SETUP_SSH_STATE=PRIVATE_SSH_STATE
+bin/deploy-ui plan --device qn90a
+bin/deploy-ui apply --device qn90a --launch --yes
+bin/deploy-ui verify --device qn90a
+```
+
+No SDB session, Developer Mode host setting or root agent enrollment is needed.
+The host still runs UI tests, signs the WGT and checks device identity, then
+stages the signed package root-only, verifies its digest, makes it readable and
+installs it with the TV's own `pkgcmd`. Each SSH operation is one bounded
+invocation journalled before and after in private evidence and is never retried;
+a timeout or lost connection is an unknown outcome to inspect. The run journal
+records transport `ssh`, and `resume` or `rollback` refuses to continue over a
+different transport. See [how operations behave](ssh-control-plane.md#how-operations-behave).
+
+Qualification limit: a `bin/deploy-ui` update over SSH has not been run on a TV.
+Only a signed relay package installation (with signed recovery enrolled) has
+been exercised over SSH on the QN90A (2026-11-28), and package rollback over SSH
+has not been exercised on a TV. See
+[qualification status](ssh-control-plane.md#qualification-status).
+
+Unset `TV_SETUP_SSH_STATE` to use SDB (required on the S90D, where SSH is
+offline preparation only, and available as the fallback on the QN90A). Use
+`--agent` below when updating through an enrolled loopback root agent instead.
 
 ### Update while Developer Mode uses loopback
 
@@ -120,7 +160,9 @@ bin/deploy-ui rollback --device qn90a --run RUN_ID --yes
 ```
 
 These commands accept only UI deployment journals. Use `tv-setup` for a full-setup
-run. Keep the site/trust configuration and retained packages for recovery;
+run. Recovery must also use the same transport recorded in the journal (`ssh`,
+`sdb` or `agent`): keep `TV_SETUP_SSH_STATE` set (or unset) to match the
+original run. Keep the site/trust configuration and retained packages for recovery;
 destination or trust drift blocks it. Source revisions are provenance and do not
 require the original checkout. Recovery does not rerun browser tests.
 

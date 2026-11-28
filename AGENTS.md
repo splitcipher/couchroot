@@ -10,6 +10,12 @@ device setup distinct; the user's requested scope determines which workflow runs
 | Local preview and browser checks | [UI development](docs/guides/ui-development.md) |
 | Update just the Hub package | [UI deployment](docs/guides/ui-deployment.md), `bin/deploy-ui` |
 | Full device setup/recovery | [Setup guide](docs/guides/tv-setup.md), `bin/tv-setup` |
+| QN90A root SSH control plane | [SSH control plane](docs/guides/ssh-control-plane.md), `TV_SETUP_SSH_STATE` |
+
+On the QN90A, prefer the root SSH transport (`TV_SETUP_SSH_STATE`) when its
+private state directory is configured; it does not need SDB or Developer Mode
+loopback. Use SDB for the S90D (SSH is offline preparation only), first-time
+setup, reviewed app cleanup, SSH service upgrade/rollback, and recovery.
 
 `web/` is the shipped interface; `preview/` serves that same source with simulated
 APIs. Keep browser tooling out of signed packages. Preserve remote navigation,

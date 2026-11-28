@@ -53,6 +53,9 @@ QN90A retains its signed welcome-process relay → Hub → telemetry UI relay �
 service chain, exact Home/AirPlay routes, Samsung splash, and **Hub-owned
 five-minute** Asteroids saver. No S90D writable-cache assumptions, memory offsets,
 system-wide saver timeout or copied native module are used on QN90A.
+The new [2310 signed startup handoff](qn90a-startup-handoff.md) has been installed
+for supervised qualification. Startup planning refuses a competing native/custom hook; an installed
+WebView experiment requires its separately reviewed migration before deployment.
 S90D retains its separate AT-HUB startup, splash acknowledgement and native saver
 integration. Both TVs start the same signed telemetry service from Hub; S90D
 telemetry migration retires only the old collector marker. See
@@ -220,6 +223,23 @@ bin/tv-setup rollback --device qn90a --run RUN_ID --yes
 
 Unknown firmware/resources/protection metadata or incomplete uninstalls block
 apply.
+
+## Use the root SSH service instead of SDB
+
+On the QN90A, host-key-pinned root SSH over the managed boot-hook service is the
+primary control plane for `bin/tv-setup`, `bin/deploy-ui`, and
+`python -m tvsetup.qn90a_early`. It replaces an SDB session and resident root
+worker, and full setup over SSH does not require Developer Mode loopback. Select
+it by setting `TV_SETUP_SSH_STATE` to the private directory containing
+`client_rsa` and a single-host `known_hosts`; unset the variable to return to
+SDB.
+
+Key limits: reviewed app cleanup still requires SDB, SSH is unavailable on the
+S90D (offline preparation only), package rollback over SSH has not been
+exercised on a TV, and boot start has been observed on one boot so keep SDB
+available for recovery. See the [SSH control plane](ssh-control-plane.md) guide
+for quick start, behaviour, service supervision, qualification status, and
+troubleshooting.
 
 ## Request external SDB maintenance
 
