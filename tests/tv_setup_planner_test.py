@@ -128,6 +128,43 @@ class PlannerTests(unittest.TestCase):
         s['dependencies']=[['dependent',pkg]]
         self.assertTrue(plan(p,resolve(d),s).issues)
 
+    def test_qn90a_cleanup_pins_match_reinstalled_versions_and_native_runner(self):
+        import re
+        qn = profile('qn90a')['cleanup']
+        s90d = profile('s90d')['cleanup']
+        self.assertEqual(qn['GHI3a0zMSx']['reviewed_version'], '4.55.962')
+        self.assertEqual(qn['LImG0QPABV']['reviewed_version'], '2.2.18')
+        # S90D pins remain untouched.
+        self.assertEqual(s90d['LImG0QPABV']['reviewed_version'], '2.2.17')
+        self.assertEqual(s90d['GHI3a0zMSx']['reviewed_version'], '4.70.698')
+        # Planner accepts updated versions and refuses superseded pins on QN90A.
+        p = profile('qn90a')
+        for pkg, good, old in (('GHI3a0zMSx', '4.55.962', '4.55.698'), ('LImG0QPABV', '2.2.18', '2.2.17')):
+            entry = qn[pkg]
+            for ver, expect_ok in ((good, True), (old, False)):
+                s = accepted('qn90a')
+                s['packages'].append([pkg, entry['app'], entry['type'], ver, 'true', 'false', 'false', 'false'])
+                s['apps'].append([entry['app'], pkg])
+                s['catalog'].append([pkg, entry['app'], '1', '0', '0', '3', '1', '0'])
+                planned = plan(p, resolve('qn90a', overrides={'components': ['cleanup'], 'remove': [pkg]}), s)
+                if expect_ok:
+                    self.assertEqual([a.kind for a in planned.actions], ['uninstall'])
+                    self.assertFalse(planned.issues)
+                else:
+                    self.assertEqual(planned.actions, [])
+                    self.assertTrue(planned.issues)
+        # Native QN90A cleanup runner Program.cs stays in lockstep with qn90a.json (including 0..9 macro order).
+        cs = (Path(__file__).resolve().parents[1] / 'native/qn90a-app-cleanup/Program.cs').read_text()
+        triples = re.findall(
+            r'#(?:el)?if HOME_CLEANUP_(\d+)\s+const string App = "([^"]+)";\s*const string ReviewedVersion = "([^"]+)";',
+            cs,
+        )
+        expected_triples = [
+            (str(i), entry['app'], entry['reviewed_version'])
+            for i, entry in enumerate(qn.values())
+        ]
+        self.assertEqual(triples, expected_triples)
+
     def test_partial_cleanup_is_not_retried(self):
         s=accepted('qn90a');pkg=next(iter(profile('qn90a')['cleanup']))
         s['package_files'][pkg]=True

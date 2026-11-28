@@ -42,7 +42,7 @@ original / `229 MiB` compressed, `372` processes, `810` systemd units).
 | `slive-provider-daemon.service` | Samsung TV Plus | `13.7 MiB` RSS, `56.7 MiB` swap, `18.78 s` CPU | Treated as in use | Samsung TV Plus | **Left alone** |
 | `org.tizen.voice-app`, `com.samsung.tv.farfieldvoice`, `com.samsung.tv.ondevice-voice` | Voice assistant | Active voice stack | Treated as in use | Voice assistant | **Left alone** |
 | `samsunghealth-service-tv.service` | Health app (non-ad) | Crash-looping (`RestartSec=1800`) | Outside ad/analytics/promotion/ACR scope | Samsung Health | **Left alone** (reported for owner awareness) |
-| `GHI3a0zMSx` (Xbox `4.55.962`), `LImG0QPABV` (QVC+ and HSN+ `2.2.18`) | Promotion / optional apps (reinstalled by Samsung) | `0` running processes at idle (`onboot=false`) | Reviewed SDB cleanup allowlist (`tvsetup/profiles/qn90a.json` pins `4.55.698` / `2.2.17`); SDB setup requires loopback SDK host | Preinstalled Xbox / QVC+ tiles | **Left alone** (no Developer Mode/SDK host changes; zero idle cost) |
+| `GHI3a0zMSx` (Xbox `4.55.962`), `LImG0QPABV` (QVC+ and HSN+ `2.2.18`) | Promotion / optional apps (reinstalled by Samsung) | `0` running processes at idle (`onboot=false`) | Reviewed SDB cleanup allowlist (pins updated from `4.55.698` / `2.2.17` to `4.55.962` / `2.2.18` in `tvsetup/profiles/qn90a.json` and `native/qn90a-app-cleanup/Program.cs`; SDB setup requires loopback SDK host) | Preinstalled Xbox / QVC+ tiles | **Left alone** (cleanup not run; no Developer Mode/SDK host changes; zero idle cost) |
 
 ## TV vs. router/LAN DNS blocking split
 
