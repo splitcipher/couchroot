@@ -13,7 +13,7 @@
     "format:check": "prettier --check \"agent/service/**/*.js\""
   },
   "devDependencies": {
-    "acorn": "8.19.0",
+    "acorn": "8.19.2",
     "playwright": "1.64.1",
     "prettier": "3.9.10"
   },
